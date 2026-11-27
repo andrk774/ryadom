@@ -12,6 +12,7 @@ import { installFeatures, notifyMatches } from './features.js';
 import { createMailer } from './mail.js';
 import { createAbuse } from './abuse.js';
 import { installOperations } from './operations.js';
+import { installMarket } from './market.js';
 import { locationFields } from './location.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -129,7 +130,7 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
   // --- serializers ---
   function sellerSummary(userId) {
     const u = q('SELECT id, name, city, created_at, about, avatar, email_verified, blocked FROM users WHERE id = ?').get(userId);
-    const r = q('SELECT AVG(rating) AS avg, COUNT(*) AS n FROM reviews WHERE seller_id = ?').get(userId);
+    const r = q('SELECT AVG(rating) AS avg, COUNT(*) AS n FROM reviews WHERE seller_id = ? AND hidden=0').get(userId);
     return {
       id: u.id, name: u.name, city: u.city, createdAt: u.created_at, about: u.about, avatar: u.avatar, emailVerified: Boolean(u.email_verified), blocked: Boolean(u.blocked),
       rating: r.n ? Math.round(r.avg * 10) / 10 : null, reviewCount: r.n,
@@ -271,6 +272,12 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
   });
 
   route('GET', '/api/listings', ({ query, user }) => {
+    let correction = null;
+    const original = listingFilters(query);
+    if (query.get('q') && query.get('exact') !== '1' && !q(`SELECT 1 FROM listings l WHERE l.status='active' AND l.moderation='approved' AND l.expires_at>? AND EXISTS(SELECT 1 FROM users u WHERE u.id=l.user_id AND u.blocked=0) ${original.where.length?'AND '+original.where.join(' AND '):''} LIMIT 1`).get(Date.now(),...original.args)) {
+      correction=market.suggest(query).correction;
+      if(correction) {query=new URLSearchParams(query);query.set('q',correction);}
+    }
     const filters = listingFilters(query);
     const where = ["l.status = 'active'", "l.moderation = 'approved'", 'EXISTS (SELECT 1 FROM users u WHERE u.id = l.user_id AND u.blocked = 0)', ...filters.where];
     where.push('l.expires_at > ?');
@@ -283,7 +290,7 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
     const order = Object.hasOwn(SORTS, query.get('sort')) ? SORTS[query.get('sort')] : SORTS.new;
     const rows = q(`${SELECT_LISTING} WHERE ${clause} ORDER BY ${order} LIMIT ? OFFSET ?`)
       .all(user?.id ?? 0, ...args, PAGE_SIZE, (page - 1) * PAGE_SIZE);
-    return { items: rows.map(serialize), total, page, pages };
+    return { items: rows.map(serialize), total, page, pages, correction };
   });
 
   route('GET', '/api/me/listings', (ctx) => {
@@ -321,8 +328,10 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
     const row = getOwnListing(ctx.params.id, user);
     const v = validateListing({ ...serialize(row), ...ctx.body }, user);
     const status = ctx.body.status ?? row.status;
-    if (!['active', 'sold', 'archived'].includes(status)) fail(400, 'Некорректный статус');
+    if (!['active', 'sold', 'archived', 'reserved'].includes(status) || (status==='reserved' && row.status!=='reserved')) fail(400, 'Некорректный статус');
     const contentChanged = ['title','description','price','category','city','condition','photos','attributes','district','latitude','longitude'].some(key => Object.hasOwn(ctx.body, key));
+    const liveDeal=q("SELECT 1 FROM deals WHERE listing_id=? AND status IN ('reserved','completed')").get(row.id);
+    if (liveDeal && (status!==row.status || contentChanged)) fail(409,'Сначала отмените бронь в переписке; завершённую сделку нельзя изменить');
     const republishing = status === 'active' && row.status !== 'active';
     const moderation = moderationRequired && (contentChanged || republishing) ? 'pending' : row.moderation;
     q(`UPDATE listings SET title = ?, description = ?, price = ?, category = ?, city = ?, condition = ?,
@@ -330,13 +339,14 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
       v.title, v.description, v.price, v.category, v.city, v.condition, JSON.stringify(v.photos),
       searchText(v.title, v.description), status, Date.now(), JSON.stringify(v.attributes), moderation, moderation === 'pending' ? '' : row.moderation_note, republishing ? Date.now() : row.created_at, v.district, v.latitude, v.longitude, republishing ? Date.now() + listingDays * 86400000 : row.expires_at, row.id,
     );
-    if (republishing) notifyListing(row.id);
+    notifyListing(row.id);
     return { listing: serialize(getListing(row.id, user)) };
   });
 
   // Soft delete: existing chats about the listing stay readable.
   route('DELETE', '/api/listings/:id', (ctx) => {
     const row = getOwnListing(ctx.params.id, requireUser(ctx));
+    if(q("SELECT 1 FROM deals WHERE listing_id=? AND status='reserved'").get(row.id)) fail(409,'Сначала отмените бронь в переписке');
     q("UPDATE listings SET status = 'deleted', updated_at = ? WHERE id = ?").run(Date.now(), row.id);
     q('DELETE FROM favorites WHERE listing_id = ?').run(row.id);
     return { ok: true };
@@ -461,21 +471,18 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
   }, { status: 201 });
 
   // --- profiles and reviews ---
-  // A review needs a real chat with the seller, which limits drive-by fake ratings.
-  const hasDealt = (authorId, sellerId) => Boolean(q(`SELECT 1 AS ok FROM conversations c
-    WHERE c.buyer_id = ? AND c.seller_id = ?
-      AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id) LIMIT 1`).get(authorId, sellerId));
-
   route('GET', '/api/users/:id', ({ params, user }) => {
     if (!q('SELECT 1 AS ok FROM users WHERE id = ?').get(params.id)) fail(404, 'Пользователь не найден');
-    const reviews = q(`SELECT r.id, r.rating, r.text, r.created_at, u.id AS author_id, u.name AS author_name
+    const reviews = q(`SELECT r.id, r.rating, r.text, r.created_at, r.reply, r.deal_id, u.id AS author_id, u.name AS author_name
       FROM reviews r JOIN users u ON u.id = r.author_id
-      WHERE r.seller_id = ? ORDER BY r.created_at DESC LIMIT 50`).all(params.id);
+      WHERE r.seller_id = ? AND r.hidden=0 ORDER BY r.created_at DESC LIMIT 50`).all(params.id);
     return {
       user: sellerSummary(params.id),
-      canReview: Boolean(user) && hasDealt(user.id, params.id),
+      canReview: Boolean(user) && market.eligible(user.id,params.id).length>0,
+      deals: user ? market.eligible(user.id,params.id) : [],
+      following: Boolean(user && q('SELECT 1 FROM seller_follows WHERE user_id=? AND seller_id=?').get(user.id,params.id)),
       reviews: reviews.map((r) => ({
-        id: r.id, rating: r.rating, text: r.text, createdAt: r.created_at,
+        id: r.id, rating: r.rating, text: r.text, createdAt: r.created_at, reply:r.reply, dealId:r.deal_id,
         author: { id: r.author_id, name: r.author_name },
       })),
     };
@@ -483,24 +490,29 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
 
   route('POST', '/api/users/:id/reviews', (ctx) => {
     const user = requireUser(ctx);
-    const sellerId = ctx.params.id;
+    const sellerId = Number(ctx.params.id);
     if (!q('SELECT 1 AS ok FROM users WHERE id = ?').get(sellerId)) fail(404, 'Пользователь не найден');
     if (sellerId === user.id) fail(400, 'Нельзя оставить отзыв самому себе');
-    if (!hasDealt(user.id, sellerId)) fail(403, 'Отзыв можно оставить только после переписки с продавцом');
+    const eligible=market.eligible(user.id,sellerId);
+    if(!eligible.length) fail(403,'Отзыв доступен после подтверждения сделки обеими сторонами');
+    const dealId=Number(ctx.body.dealId)||eligible[0].id;
+    if(!eligible.some(d=>d.id===dealId))fail(403,'Сделка не подтверждена');
     const rating = toInt(ctx.body.rating);
     const text = str(ctx.body.text);
     if (rating === null || rating < 1 || rating > 5) fail(400, 'Оценка: от 1 до 5');
     if (text.length > 1000) fail(400, 'Отзыв: не длиннее 1000 символов');
-    q(`INSERT INTO reviews (seller_id, author_id, rating, text, created_at) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (seller_id, author_id) DO UPDATE SET rating = excluded.rating, text = excluded.text, created_at = excluded.created_at`)
-      .run(sellerId, user.id, rating, text, Date.now());
+    q(`INSERT INTO reviews (seller_id, author_id, rating, text, created_at, deal_id) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (seller_id, author_id) DO UPDATE SET rating = excluded.rating, text = excluded.text, created_at = excluded.created_at, deal_id=excluded.deal_id, reply=''`)
+      .run(sellerId, user.id, rating, text, Date.now(), dealId);
     return { ok: true };
   }, { status: 201 });
 
   const operations = installOperations({ route, q, db, fail, requireUser, getOwnListing, sendMail, baseUrl, dataDir, backupDir, listingDays, limit });
-  const notifyListing = id => notifyMatches(q, id);
+  const market = installMarket({route,q,db,fail,requireUser,getListing,getOwnListing,getConversation,addMessage,operations,serialize,limit,listingDays});
+  const notifyListing = id => {notifyMatches(q,id);market.published(id);};
+  market.setPublisher(notifyListing);
   const features = installFeatures({ route, q, db, fail, requireUser, publicUser, hashPassword, verifyPassword,
-    startSession, limit, clientIp, sendMail, baseUrl, validatePhotos, serialize, getOwnListing, notifyListing, listingDays });
+    startSession, limit, clientIp, sendMail, baseUrl, validatePhotos, serialize, getOwnListing, notifyListing, listingDays, market });
 
   // --- http plumbing ---
   function sendJson(res, status, data) {
@@ -573,9 +585,9 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
 
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Content-Security-Policy',
-      "default-src 'self'; img-src 'self' data: blob:; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+      "default-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
     try {
       const url = new URL(req.url, 'http://localhost');
       if (url.pathname.startsWith('/api/')) await handleApi(req, res, url);

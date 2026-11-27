@@ -210,3 +210,13 @@ img.avatar { object-fit: cover; }
 @media (prefers-reduced-motion: no-preference) {
   .card { transition: box-shadow .15s; }
 }
+
+/* Marketplace extensions */
+#market-map { height: 480px; width: 100%; border-radius: 14px; z-index: 0; }
+.trade-offer { padding: .6rem 0; border-bottom: 1px solid #ddd; }
+#trade { margin-top: 1rem; }
+#trade h2 { font-size: 1.1rem; }
+.moderation-select { width: auto; margin-right: .5rem; }
+.map-results { margin-top: 1rem; }
+.review blockquote { margin: .75rem 0; padding-left: 1rem; border-left: 3px solid #176b57; }
+@media(max-width:600px) { #market-map { height: 360px; } .nav { flex-wrap: wrap; } #offer-form { flex-wrap: wrap; } }

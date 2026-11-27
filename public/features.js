@@ -1,6 +1,8 @@
+import { createMarketUI } from './market.js';
 import { createOperationsUI } from './operations.js';
 export function createFeaturesUI(ctx) {
   const { api, esc, options, bindForm, toast, view, requireLogin, formatDate, formatPrice, gridHtml, buildHash, refreshNav, render } = ctx;
+  const market = createMarketUI(ctx);
   const operations = createOperationsUI({ ...ctx, state: ctx.state });
   const fields = category => ctx.state.meta.fields[category] || [];
   const avatarHtml = user => user.avatar ? `<img class="avatar" src="${esc(user.avatar)}" alt="">` : `<span class="avatar">${esc(user.name?.charAt(0) || '?')}</span>`;
@@ -212,10 +214,13 @@ export function createFeaturesUI(ctx) {
     if (!isCurrent()) return;
     let messages = new Map(chat.messages.map(m => [m.id, m])), nextBefore = chat.nextBefore, attachments = [], uploading = false, polling = false;
     view.innerHTML = `<div class="form-wrap"><div class="chat-head"><button class="btn btn-small" id="block-chat" type="button">${chat.blockedByMe ? 'Разблокировать' : 'Заблокировать'}</button><div><a href="#/user/${chat.other.id}">${esc(chat.other.name)}</a><div>${esc(chat.listing.title)}</div></div></div>
-      <button class="btn btn-small" id="older" ${nextBefore ? '' : 'hidden'}>Загрузить предыдущие сообщения</button><div class="chat-log" id="log" aria-live="polite"></div>
+      <button class="btn btn-small" id="older" ${nextBefore ? '' : 'hidden'}>Загрузить предыдущие сообщения</button><div id="trade" class="panel"></div><div class="chat-log" id="log" aria-live="polite"></div>
       ${chat.blocked ? '<p class="notice">Отправка сообщений недоступна: участник заблокирован.</p>' : ''}<form id="send" class="chat-form"><textarea name="text" maxlength="2000" placeholder="Сообщение" aria-label="Сообщение"></textarea><button class="btn btn-primary" type="submit">Отправить</button></form>
       <label class="field">Фото в переписку (до 3)<input id="chat-files" type="file" accept="image/jpeg,image/png,image/webp" multiple></label><div id="attachments" class="row-actions"></div></div>`;
     const log = view.querySelector('#log'), older = view.querySelector('#older'), form = view.querySelector('#send'), files = view.querySelector('#chat-files');
+    const refreshTrade=market.tradePanel(id,view.querySelector('#trade'),isCurrent);
+    await refreshTrade();
+    if(!isCurrent())return;
     view.querySelector('#block-chat').addEventListener('click', () => operations.block(chat.other.id, !chat.blockedByMe));
     function applyBlock() { form.querySelectorAll('textarea,button').forEach(el => { el.disabled = chat.blocked || uploading; }); files.disabled = chat.blocked || uploading; }
     applyBlock();
@@ -248,7 +253,7 @@ export function createFeaturesUI(ctx) {
           if (!isCurrent()) return;
           incoming.push(...next.messages);
         }
-        incoming.forEach(m => messages.set(m.id, m)); draw();
+        incoming.forEach(m => messages.set(m.id, m)); draw(); await refreshTrade();
       }
       finally { polling = false; }
     }
@@ -284,11 +289,14 @@ export function createFeaturesUI(ctx) {
     if (!ctx.state.user) return requireLogin();
     const data = await api('/api/admin?' + query);
     if (!isCurrent()) return;
+    const actionNames={approved:'Объявление одобрено',rejected:'Объявление отклонено',block:'Пользователь заблокирован',unblock:'Пользователь разблокирован','close-report':'Жалоба закрыта','hide-review':'Отзыв скрыт','restore-review':'Отзыв восстановлен','appeal-accepted':'Обжалование удовлетворено','appeal-rejected':'Обжалование отклонено'};
     view.innerHTML = `<h1>Модерация</h1><p><a class="btn" href="#/operations">Состояние сервиса</a></p><h2>Объявления на проверке</h2>${data.listings.map(l => `<div class="panel moderation-item"><a href="#/listing/${l.id}"><strong>${esc(l.title)}</strong></a><p class="desc">${esc(l.description)}</p><p>${formatPrice(l.price)} · ${esc(l.city)}</p><div class="thumbs">${l.photos.map(url => `<a href="${esc(url)}" target="_blank" rel="noopener"><img src="${esc(url)}" alt="Фото объявления"></a>`).join('')}</div><div class="row-actions"><button class="btn btn-primary" data-moderate="approved" data-id="${l.id}">Одобрить</button><button class="btn btn-danger" data-moderate="rejected" data-id="${l.id}">Отклонить</button></div></div>`).join('') || '<p>Очередь пуста.</p>'}
-      <h2 class="section-gap">Жалобы</h2>${data.reports.map(r => `<div class="panel moderation-item"><a href="#/${r.listing_id ? 'listing/' + r.listing_id : 'user/' + r.user_id}">Открыть ${r.listing_id ? 'объявление' : 'профиль'}</a><p>${esc(r.reason)}</p><div class="row-actions">${r.listing_id ? `<button class="btn btn-danger" data-moderate="rejected" data-id="${r.listing_id}">Снять объявление</button>` : `<button class="btn btn-danger" data-block="${r.user_id}" data-value="true">Заблокировать</button>`}<button class="btn" data-close-report="${r.id}">Закрыть жалобу</button></div></div>`).join('') || '<p>Открытых жалоб нет.</p>'}
+      <h2 class="section-gap">Жалобы</h2>${data.reports.map(r => `<div class="panel moderation-item"><a href="#/${r.listing_id ? 'listing/' + r.listing_id : 'user/' + (r.review_seller || r.user_id)}">Открыть ${r.listing_id ? 'объявление' : 'профиль'}</a><p>${esc(r.reason)}</p>${r.review_id ? `<blockquote>${esc(r.review_text)}</blockquote>` : ''}<div class="row-actions">${r.review_id ? `<button class="btn btn-danger" data-hide-review="${r.review_id}">Скрыть отзыв</button>` : r.listing_id ? `<button class="btn btn-danger" data-moderate="rejected" data-id="${r.listing_id}">Снять объявление</button>` : `<button class="btn btn-danger" data-block="${r.user_id}" data-value="true">Заблокировать</button>`}<button class="btn" data-close-report="${r.id}">Закрыть жалобу</button></div></div>`).join('') || '<p>Открытых жалоб нет.</p>'}
       <h2 class="section-gap">Пользователи</h2>${data.users.map(u => `<div class="row-item"><a class="row-main" href="#/user/${u.id}">${esc(u.name)}<span class="small muted"> · ${esc(u.email)}</span></a>${u.role === 'admin' ? '<span class="tag">Модератор</span>' : `<button class="btn btn-small" data-block="${u.id}" data-value="${!u.blocked}">${u.blocked ? 'Разблокировать' : 'Заблокировать'}</button>`}</div>`).join('')}
-      <details><summary>Журнал действий</summary>${data.log.map(l => `<p class="small">${esc(formatDate(l.created_at))}: ${esc(l.action)} #${l.target_id} — ${esc(l.note)}</p>`).join('')}</details>
+      <details><summary>Журнал действий</summary>${data.log.map(l => `<p class="small">${esc(formatDate(l.created_at))}: ${esc(actionNames[l.action] || l.action)} №${l.target_id} · Модератор №${l.admin_id} — ${esc(l.note)}${l.action==='hide-review'?` <button class="btn btn-small" data-restore-review="${l.target_id}">Восстановить отзыв №${l.target_id}</button>`:''}</p>`).join('')}</details>
       <div class="pager">${data.page > 1 ? `<a class="btn" href="#/admin?page=${data.page-1}">Назад</a>` : ''}<span>Страница ${data.page}</span>${['listings','reports','users','log'].some(k => data[k].length === 50) ? `<a class="btn" href="#/admin?page=${data.page+1}">Далее</a>` : ''}</div>`;
+    await market.mountAdmin(data,isCurrent);
+    if(!isCurrent())return;
     view.querySelectorAll('[data-moderate],[data-block],[data-close-report]').forEach(button => button.addEventListener('click', async () => {
       button.disabled = true;
       try {
@@ -302,6 +310,6 @@ export function createFeaturesUI(ctx) {
       } catch (e) { toast(e.message); } finally { button.disabled = false; }
     }));
   }
-  return { ...operations, fieldsHTML, detailsHTML, avatarHtml, report, saveSearch, searchesPage, notificationsPage, forgotPage, resetPage, verifyPage, settingsPage, draftsPage, editorPage, chatPage, adminPage,
+  return { ...operations, ...market, fieldsHTML, detailsHTML, avatarHtml, report, saveSearch, searchesPage, notificationsPage, forgotPage, resetPage, verifyPage, settingsPage, draftsPage, editorPage, chatPage, adminPage,
     draftEditorPage: (params, query, current) => editorPage(params, query, current, true) };
 }

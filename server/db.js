@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import { upgradeOperations } from './schema-v2.js';
+import { upgradeMarket } from './schema-v3.js';
 import { distanceKm } from './location.js';
 
 const SCHEMA = `
@@ -79,15 +80,16 @@ export function openDb(path) {
   db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   const previousVersion = db.prepare('PRAGMA user_version').get().user_version;
   const migrationBackup = `${path}.before-v${previousVersion + 1}.bak`;
-  if (previousVersion < 2 &&
+  if (previousVersion < 3 &&
       db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users'").get() &&
       !fs.existsSync(migrationBackup)) {
     // SQLite creates a consistent snapshot before upgrading an existing database.
     db.prepare('VACUUM INTO ?').run(migrationBackup);
   }
   db.exec(SCHEMA);
-  migrate(db);
-  upgradeOperations(db);
+  if (previousVersion < 1) migrate(db);
+  if (previousVersion < 2) upgradeOperations(db);
+  if (previousVersion < 3) upgradeMarket(db);
   db.function('distance_km', { deterministic: true }, distanceKm);
   return db;
 }

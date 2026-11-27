@@ -208,7 +208,7 @@ test('database migration is repeatable and preserves records', async t => {
   const second = openDb(file);
   assert.equal(second.prepare('SELECT COUNT(*) AS n FROM users').get().n, 1);
   assert.equal(second.prepare('SELECT COUNT(*) AS n FROM listings').get().n, 1);
-  assert.equal(second.prepare('PRAGMA user_version').get().user_version, 2);
+  assert.equal(second.prepare('PRAGMA user_version').get().user_version, 3);
   second.close();
 });
 

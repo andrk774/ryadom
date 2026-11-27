@@ -1,3 +1,4 @@
+import { installSearchSuggestions } from './market.js';
 import { solveCaptcha } from './captcha.js';
 import { createFeaturesUI } from './features.js';
 const view = document.getElementById('view');
@@ -223,7 +224,7 @@ async function homePage(_, query, isCurrent) {
       </details>
       <section>
         <div class="result-head">
-          <h1>${heading}</h1><button class="btn btn-small" id="save-search" type="button">Сохранить поиск</button>
+          <h1>${heading}</h1>${data.correction ? `<p class="notice">Показаны результаты для «${esc(data.correction)}». <a href="${esc(buildHash({...params,exact:'1'}))}">Искать исходный запрос</a></p>` : ''}<a class="btn" href="#/map?${esc(query.toString())}">На карте</a><button class="btn btn-small" id="save-search" type="button">Сохранить поиск</button>
           <span class="muted small">${data.total} ${plural(data.total, 'объявление', 'объявления', 'объявлений')}</span>
         </div>
         ${data.items.length ? gridHtml(data.items) : emptyHtml('🔍', 'Ничего не нашлось. Попробуйте изменить запрос или фильтры.')}
@@ -251,7 +252,7 @@ async function listingPage([id], _, isCurrent) {
   const { listing: l, seller } = await api(`/api/listings/${id}`);
   if (!isCurrent()) return;
   const mine = state.user?.id === l.userId;
-  const statusTag = { sold: '<span class="tag tag-sold">Продано</span>', archived: '<span class="tag">Снято с публикации</span>' }[l.status] || '';
+  const statusTag = { reserved: '<span class="tag">Забронировано</span>', sold: '<span class="tag tag-sold">Продано</span>', archived: '<span class="tag">Снято с публикации</span>' }[l.status] || '';
   document.title = `${l.title} — Рядом`;
 
   const contact = mine ? `
@@ -313,6 +314,8 @@ async function listingPage([id], _, isCurrent) {
       </aside>
     </div>`;
 
+  await extras.mountListing(l,seller,isCurrent);
+  if(!isCurrent()) return;
   document.getElementById('login-to-write')?.addEventListener('click', () => { state.returnTo = location.hash; });
   const contactForm = document.getElementById('contact');
   if (contactForm) {
@@ -346,7 +349,7 @@ async function myPage(_, __, isCurrent) {
   if (!state.user) return requireLogin();
   const { items } = await api('/api/me/listings');
   if (!isCurrent()) return;
-  const statusLabel = { active: 'Активно', sold: 'Продано', archived: 'Снято' };
+  const statusLabel = { reserved: 'Забронировано', active: 'Активно', sold: 'Продано', archived: 'Снято' };
   view.innerHTML = `
     <div class="result-head">
       <h1>Мои объявления</h1><a class="btn btn-small" href="#/drafts">Черновики</a><a class="btn btn-small" href="#/stats">Статистика</a>
@@ -360,7 +363,7 @@ async function myPage(_, __, isCurrent) {
           <div class="small"><strong>${formatPrice(l.price)}</strong> · <span class="muted">${l.views} ${plural(l.views, 'просмотр', 'просмотра', 'просмотров')}</span> · <span class="tag${l.status === 'sold' ? ' tag-sold' : ''}">${statusLabel[l.status]}</span>${l.moderation !== 'approved' ? `<span class="tag">${l.moderation === 'pending' ? 'На проверке' : 'Отклонено'}</span>` : ''}</div>
           <div class="row-actions">
             <a class="btn btn-small" href="#/edit/${l.id}">Изменить</a>
-            ${l.status === 'active'
+            ${l.status === 'reserved' ? '<a class="btn btn-small" href="#/messages">Управлять бронью в переписке</a>' : l.status === 'active'
               ? `<button class="btn btn-small" type="button" data-status="sold" data-id="${l.id}">Продано</button>
                  <button class="btn btn-small" type="button" data-status="archived" data-id="${l.id}">Снять</button>`
               : `<button class="btn btn-small" type="button" data-status="active" data-id="${l.id}">Опубликовать снова</button>`}
@@ -438,7 +441,7 @@ async function userPage([id], query, isCurrent) {
     ${listings.pages > 1 ? `<div class="pager">${listings.page > 1 ? `<a class="btn" href="#/user/${id}?page=${listings.page-1}">Назад</a>` : ''}<span>${listings.page} / ${listings.pages}</span>${listings.page < listings.pages ? `<a class="btn" href="#/user/${id}?page=${listings.page+1}">Далее</a>` : ''}</div>` : ''}
     <h2 class="section-gap">Отзывы</h2>
     <div class="panel">
-      ${canReview ? `<form id="review" class="section-form">
+      ${canReview ? `<form id="review" class="section-form"><label class="field">Завершённая сделка<select name="dealId">${profile.deals.map(d=>`<option value="${d.id}">${esc(d.title)}</option>`).join('')}</select></label>
         <div class="two">
           <label class="field">Ваша оценка
             <select name="rating">${options([5, 4, 3, 2, 1].map((n) => ({ id: String(n), name: '★'.repeat(n) })), '5')}</select>
@@ -452,15 +455,16 @@ async function userPage([id], query, isCurrent) {
       ${reviews.map((r) => `<div class="review">
         ${stars(r.rating)} <a href="#/user/${r.author.id}"><strong>${esc(r.author.name)}</strong></a>
         <span class="small muted">· ${esc(formatDate(r.createdAt))}</span>
-        ${r.text ? `<div class="desc">${esc(r.text)}</div>` : ''}
-      </div>`).join('') || (canReview ? '' : '<p class="muted">Отзывов пока нет. Оставить отзыв можно после переписки с продавцом.</p>')}
+        ${r.text ? `<div class="desc">${esc(r.text)}</div>` : ''}<p class="small">${r.dealId ? 'Подтверждённая сделка' : 'Отзыв до подтверждения сделок'}</p>${r.reply ? `<blockquote>Ответ продавца: ${esc(r.reply)}</blockquote>` : ''}${state.user?.id === u.id ? `<button class="btn btn-small" data-review-reply="${r.id}">Ответить</button>` : ''} <button class="link-btn" data-review-report="${r.id}">Пожаловаться на отзыв</button>
+      </div>`).join('') || (canReview ? '' : '<p class="muted">Отзывов пока нет. Оставить отзыв можно после подтверждения сделки обеими сторонами.</p>')}
     </div>`;
+  extras.mountProfile(profile);
   document.getElementById('block-user')?.addEventListener('click', () => extras.block(u.id, true));
   document.getElementById('report-user').addEventListener('click', () => extras.report({ userId: u.id }));
   const form = document.getElementById('review');
   if (form) {
-    bindForm(form, async ({ rating, text }) => {
-      await api(`/api/users/${id}/reviews`, { method: 'POST', body: { rating: Number(rating), text } });
+    bindForm(form, async ({ rating, text, dealId }) => {
+      await api(`/api/users/${id}/reviews`, { method: 'POST', body: { rating: Number(rating), text, dealId:Number(dealId) } });
       toast('Спасибо за отзыв!');
       render();
     });
@@ -517,10 +521,10 @@ function registerPage() {
 // ---------- nav ----------
 function renderNav() {
   nav.innerHTML = state.user ? `
-    <a class="nav-link" href="#/favorites" title="Избранное" aria-label="Избранное">♡<span class="nav-text"> Избранное</span></a>
+    <a class="nav-link" href="#/follows" title="Избранные продавцы">Продавцы</a><a class="nav-link" href="#/favorites" title="Избранное" aria-label="Избранное">♡<span class="nav-text"> Избранное</span></a>
     <a class="nav-link" href="#/messages" title="Сообщения" aria-label="Сообщения">💬<span class="nav-text"> Сообщения</span>${state.unread ? `<span class="badge">${state.unread}</span>` : ''}</a>
     <a class="nav-link" href="#/me" title="Мои объявления" aria-label="Мои объявления">📦<span class="nav-text"> Мои</span></a>
-    <a class="nav-link" href="#/settings" title="Профиль" aria-label="Настройки профиля">⚙<span class="nav-text"> Профиль</span></a><a class="nav-link" href="#/searches" title="Сохранённые поиски" aria-label="Сохранённые поиски">⌕</a><a class="nav-link" href="#/notifications" aria-label="Уведомления">🔔${state.notifications ? `<span class="badge">${state.notifications}</span>` : ''}</a>${state.user.role === 'admin' ? '<a class="nav-link" href="#/admin">Модерация</a>' : ''}
+    <a class="nav-link" href="#/settings" title="Профиль" aria-label="Настройки профиля">⚙<span class="nav-text"> Профиль</span></a><a class="nav-link" href="#/appeals" title="Мои обжалования">Обжалования</a><a class="nav-link" href="#/searches" title="Сохранённые поиски" aria-label="Сохранённые поиски">⌕</a><a class="nav-link" href="#/notifications" aria-label="Уведомления">🔔${state.notifications ? `<span class="badge">${state.notifications}</span>` : ''}</a>${state.user.role === 'admin' ? '<a class="nav-link" href="#/admin">Модерация</a>' : ''}
     <button class="link-btn small" id="logout" type="button">Выйти</button>
     <a class="btn btn-primary btn-small" href="#/new" aria-label="Разместить объявление">+<span class="nav-text"> Объявление</span></a>`
     : `<a class="nav-link" href="#/login">Войти</a>
@@ -549,7 +553,11 @@ async function refreshNav() {
 const extras = createFeaturesUI({ api, esc, options, bindForm, toast, view, requireLogin, formatDate, formatPrice, gridHtml, buildHash, refreshNav, render,
   get state() { return state; }, getSignal: () => pageController.signal, setStopPolling: fn => { stopPolling = fn; } });
 
+installSearchSuggestions(api);
 const routes = [
+  [/^\/map$/, extras.mapPage],
+  [/^\/follows$/, extras.followsPage],
+  [/^\/appeals$/, extras.appealsPage],
   [/^\/blocks$/, extras.blocksPage],
   [/^\/stats$/, extras.statsPage],
   [/^\/operations$/, extras.operationsPage],

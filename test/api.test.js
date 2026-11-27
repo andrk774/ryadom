@@ -171,14 +171,18 @@ test('chat: unread counters, privacy, no self-messaging', async () => {
   assert.equal((await buyer.get('/api/me')).data.unread, 1);
 });
 
-test('reviews require a prior chat and update instead of duplicating', async () => {
+test('reviews require a completed deal and update instead of duplicating', async () => {
   const seller = await register('revseller');
   const buyer = await register('revbuyer');
   const { id } = (await seller.post('/api/listings', listing())).data.listing;
   const url = `/api/users/${seller.id}/reviews`;
   assert.equal((await buyer.post(url, { rating: 5, text: 'x' })).status, 403);
   assert.equal((await seller.post(url, { rating: 5 })).status, 400);
-  await buyer.post(`/api/listings/${id}/messages`, { text: 'Привет' });
+  const chat = await buyer.post(`/api/listings/${id}/messages`, { text: 'Привет' });
+  assert.equal((await buyer.post(url,{rating:5})).status,403);
+  const deal=(await seller.post(`/api/conversations/${chat.data.conversationId}/reserve`)).data.deal;
+  await seller.patch(`/api/deals/${deal.id}`,{action:'confirm'});
+  await buyer.patch(`/api/deals/${deal.id}`,{action:'confirm'});
   assert.equal((await buyer.post(url, { rating: 9 })).status, 400);
   assert.equal((await buyer.post(url, { rating: 5, text: 'Отлично' })).status, 201);
   assert.equal((await buyer.post(url, { rating: 3, text: 'Передумал' })).status, 201);

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { listingFilters } from './fields.js';
 
 export function installFeatures({ route, q, db, fail, requireUser, publicUser, hashPassword, verifyPassword,
-  startSession, limit, clientIp, sendMail, baseUrl, validatePhotos, serialize, getOwnListing, notifyListing, listingDays }) {
+  startSession, limit, clientIp, sendMail, baseUrl, validatePhotos, serialize, getOwnListing, notifyListing, listingDays, market }) {
   const str = value => typeof value === 'string' ? value.trim() : '';
   const digest = value => crypto.createHash('sha256').update(value).digest('hex');
   const emailValue = value => {
@@ -136,22 +136,17 @@ export function installFeatures({ route, q, db, fail, requireUser, publicUser, h
     const offset = (Math.floor(page) - 1) * 50;
     return {
       listings: q("SELECT * FROM listings WHERE moderation = 'pending' AND status = 'active' ORDER BY updated_at, id LIMIT 50 OFFSET ?").all(offset).map(serialize),
-      reports: q("SELECT * FROM reports WHERE status = 'open' ORDER BY id LIMIT 50 OFFSET ?").all(offset),
+      reports: q("SELECT reports.*,r.text AS review_text,r.seller_id AS review_seller FROM reports LEFT JOIN reviews r ON r.id=reports.review_id WHERE reports.status = 'open' ORDER BY reports.id LIMIT 50 OFFSET ?").all(offset),
       users: q('SELECT id,name,email,role,blocked,email_verified FROM users ORDER BY id DESC LIMIT 50 OFFSET ?').all(offset),
       log: q('SELECT * FROM moderation_log ORDER BY id DESC LIMIT 50 OFFSET ?').all(offset), page,
     };
   });
   route('PATCH', '/api/admin/listings/:id', ctx => {
     const user = admin(ctx);
-    if (!['approved', 'rejected'].includes(ctx.body.moderation)) fail(400, 'Неверное решение');
-    const row = q("SELECT * FROM listings WHERE id = ? AND status != 'deleted'").get(ctx.params.id);
-    if (!row) fail(404, 'Объявление не найдено');
-    const note = str(ctx.body.note).slice(0, 1000);
-    q('UPDATE listings SET moderation = ?, moderation_note = ?, expires_at = ? WHERE id = ?').run(ctx.body.moderation, note, row.moderation !== 'approved' && ctx.body.moderation === 'approved' ? Date.now() + listingDays * 86400000 : row.expires_at, row.id);
-    audit(user, ctx.body.moderation, row.id, note);
-    q('INSERT INTO notifications (user_id,listing_id,text,created_at) VALUES (?,?,?,?)').run(row.user_id, row.id, ctx.body.moderation === 'approved' ? 'Объявление одобрено' : `Объявление отклонено: ${note}`, Date.now());
-    notifyListing(row.id);
-    return { ok: true };
+    return market.transaction(() => {
+      market.moderate(user,Number(ctx.params.id),ctx.body.moderation,ctx.body.note);
+      notifyListing(Number(ctx.params.id));return {ok:true};
+    });
   });
   route('PATCH', '/api/admin/users/:id', ctx => {
     const user = admin(ctx);
