@@ -1,3 +1,14 @@
+import {symbol} from './symbols.js';
+import {hub} from './hub.js';
+import {smartQuery} from './guide.js';
+import {clip} from './clips.js';
+import {formats,badges,neighbors,contactText} from './community.js';
+import { availabilityCalendar } from './social.js';
+import { installImport } from './spreadsheets.js';
+import { searchTools } from "./search-tools.js";
+import { discovery } from './discovery.js';
+import { installBrowse, toolbar, bindToolbar, bindGallery } from './browse.js';
+installBrowse();
 import { installSearchSuggestions } from './market.js';
 import { solveCaptcha } from './captcha.js';
 import { createFeaturesUI } from './features.js';
@@ -106,8 +117,7 @@ function photoOrPlaceholder(listing, className) {
   if (listing.photos.length) {
     return `<img class="${className}" src="${esc(listing.photos[0])}" alt="" loading="lazy">`;
   }
-  const c = category(listing.category);
-  return `<div class="${className} ph ph-${esc(listing.category)}" aria-hidden="true">${c?.icon ?? '📦'}</div>`;
+  return `<div class="${className} ph ph-${esc(listing.category)}" aria-hidden="true">${symbol(listing.category,listing.title)}</div>`;
 }
 
 function favButton(l) {
@@ -116,17 +126,35 @@ function favButton(l) {
   return `<button class="fav${l.isFavorite ? ' on' : ''}" type="button" data-fav="${l.id}" aria-pressed="${l.isFavorite}" aria-label="${label}" title="${label}">${l.isFavorite ? '♥' : '♡'}</button>`;
 }
 
+function listingPrice(l) {
+  const kind=l.attributes?.kind;
+  if(kind==='task' || kind==='lost') return l.price?'Вознаграждение '+formatPrice(l.price):'Без вознаграждения';
+  if(kind==='found') return l.price?'Возврат · '+formatPrice(l.price):'Верну владельцу';
+  if(kind==='group') return l.price?formatPrice(l.price)+' с участника':'Без взноса';
+  if(l.attributes?.kind==='wanted') return l.price ? 'До '+formatPrice(l.price) : 'Ищу даром';
+  if(l.attributes?.kind==='rental') return formatPrice(l.price)+' / сутки';
+  return formatPrice(l.price);
+}
+
 function cardHtml(l) {
-  return `<article class="card">
+  return `<article class="card${l.promotions?.includes('highlight')?' featured':''}">
+    <div class="card-media" data-index="0" data-photos="${esc(JSON.stringify(l.photos))}">
+      <a href="#/listing/${l.id}" aria-label="${esc(l.title)}">${photoOrPlaceholder(l, 'thumb')}</a>
+      ${l.photos.length > 1 ? `<div class="slider"><button data-step="-1" aria-label="Предыдущее фото">‹</button><output>1 / ${l.photos.length}</output><button data-step="1" aria-label="Следующее фото">›</button></div>` : ''}
+    </div>
     <a class="card-link" href="#/listing/${l.id}">
-      ${photoOrPlaceholder(l, 'thumb')}
       <div class="card-body">
-        <div class="card-price">${formatPrice(l.price)}</div>
+        <div class="card-price">${listingPrice(l)}</div>
+        ${l.promotions?.includes('vip')?'<span class="tag vip">VIP · продвижение</span>':''}
+        ${badges(l)}
+        ${l.attributes?.bundle ? '<span class="tag">Комплект</span>' : ''}
+        ${l.attributes?.exchange ? '<span class="tag">Обмен</span>' : ''}
         <div class="card-title">${esc(l.title)}</div>
         <div class="card-meta">${esc(l.city)} · ${esc(formatDate(l.createdAt))}</div>
         ${l.status === 'sold' ? '<div class="tag tag-sold">Продано</div>' : ''}
       </div>
     </a>
+    ${shelf.compareButton(l.id)}
     ${favButton(l)}
   </article>`;
 }
@@ -170,7 +198,7 @@ function bindForm(form, submit) {
 // ---------- home / search ----------
 function buildHash(params) {
   const clean = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) if (v) clean.set(k, v);
+  for (const [k, v] of Object.entries(params)) if (v || v === 0) clean.set(k, v);
   const text = clean.toString();
   return text ? `#/?${text}` : '#/';
 }
@@ -181,15 +209,16 @@ async function homePage(_, query, isCurrent) {
   const data = await api(`/api/listings?${query}`);
   if (!isCurrent()) return;
   const active = category(params.category);
-  const filtering = ['city', 'min', 'max', 'condition'].some((k) => params[k]);
-  const heading = params.q ? `«${esc(params.q)}»` : active ? esc(active.name) : 'Свежие объявления';
+  const filtering = ['city', 'min', 'max', 'condition', 'days'].some((k) => params[k]);
+  const heading = params.q ? `«${esc(params.q)}»` : active ? esc(active.name) : !params.format && params.max === '0' ? 'Отдам бесплатно' : formats.find(f=>f.id===params.format)?.name || 'Свежие объявления';
   const isWide = matchMedia('(min-width: 961px)').matches;
 
   view.innerHTML = `
+    ${toolbar()}${neighbors(params,state.user?.city,esc,buildHash)}<div class="shelf-bar">${shelf.controls()}</div>
     <div class="cats">
       ${state.meta.categories.map((c) => `
         <a class="cat${c.id === params.category ? ' active' : ''}" href="${esc(buildHash({ ...params, category: c.id === params.category ? '' : c.id, page: '' }))}">
-          <span class="cat-icon" aria-hidden="true">${c.icon}</span>${esc(c.name)}
+          <span class="cat-icon" aria-hidden="true">${symbol(c.id)}</span>${esc(c.name)}
         </a>`).join('')}
     </div>
     <div class="layout">
@@ -208,6 +237,12 @@ async function homePage(_, query, isCurrent) {
           <label class="field">Состояние
             <select name="condition"><option value="">Любое</option>${options(state.meta.conditions.slice(0, 2), params.condition)}</select>
           </label>
+          <label class="field">Формат
+            <select name="format"><option value="">Любой</option>${options([...formats,{id:'bundle',name:'Комплект'},{id:'exchange',name:'Возможен обмен'}],params.format)}</select>
+          </label>
+          <label class="field">Дата публикации
+            <select name="days"><option value="">За всё время</option>${options([{id:'1',name:'За сутки'},{id:'7',name:'За неделю'},{id:'30',name:'За 30 дней'}],params.days)}</select>
+          </label>
           <label class="field">Сортировка
             <select name="sort">${options([
               { id: 'new', name: 'Сначала новые' },
@@ -223,6 +258,7 @@ async function homePage(_, query, isCurrent) {
         </form>
       </details>
       <section>
+        ${data.banner?`<a class="spotlight" href="#/listing/${data.banner.id}">${data.banner.photo?`<img src="${esc(data.banner.photo)}" alt="">`:''}<span><small>Продвижение · ${esc(data.banner.city)}</small><strong>${esc(data.banner.title)}</strong></span>→</a>`:''}
         <div class="result-head">
           <h1>${heading}</h1>${data.correction ? `<p class="notice">Показаны результаты для «${esc(data.correction)}». <a href="${esc(buildHash({...params,exact:'1'}))}">Искать исходный запрос</a></p>` : ''}<a class="btn" href="#/map?${esc(query.toString())}">На карте</a><button class="btn btn-small" id="save-search" type="button">Сохранить поиск</button>
           <span class="muted small">${data.total} ${plural(data.total, 'объявление', 'объявления', 'объявлений')}</span>
@@ -236,6 +272,9 @@ async function homePage(_, query, isCurrent) {
       </section>
     </div>`;
 
+  shelf.bind();
+  searchTools(view, searchForm, toast, pageController.signal);
+  bindToolbar(view);
   document.getElementById('save-search').addEventListener('click', () => extras.saveSearch(params));
   extras.bindFilter(document.getElementById('filters'));
   document.getElementById('filters').addEventListener('submit', (event) => {
@@ -249,10 +288,11 @@ async function homePage(_, query, isCurrent) {
 
 // ---------- listing ----------
 async function listingPage([id], _, isCurrent) {
-  const { listing: l, seller } = await api(`/api/listings/${id}`);
+  const { listing: l, seller, prices, unavailable } = await api(`/api/listings/${id}`);
   if (!isCurrent()) return;
   const mine = state.user?.id === l.userId;
-  const statusTag = { reserved: '<span class="tag">Забронировано</span>', sold: '<span class="tag tag-sold">Продано</span>', archived: '<span class="tag">Снято с публикации</span>' }[l.status] || '';
+  if (!mine && l.status === 'active' && l.moderation === 'approved') shelf.remember('history',l.id);
+  const statusTag = { scheduled: `<span class="tag">Запланировано на ${new Date(l.publishAt).toLocaleString('ru-RU')}</span>`, reserved: '<span class="tag">Забронировано</span>', sold: '<span class="tag tag-sold">Продано</span>', archived: '<span class="tag">Снято с публикации</span>' }[l.status] || '';
   document.title = `${l.title} — Рядом`;
 
   const contact = mine ? `
@@ -263,9 +303,10 @@ async function listingPage([id], _, isCurrent) {
     : l.status !== 'active' || l.expiresAt <= Date.now() || l.moderation !== 'approved' ? '<p class="muted">Объявление неактивно.</p>'
     : state.user ? `
       <form id="contact">
-        <label class="field">Сообщение продавцу
-          <textarea name="text" maxlength="2000" required>Здравствуйте! Ещё актуально?</textarea>
+        <label class="field">${l.attributes.kind==='wanted'?'Предложить товар':l.attributes.kind==='rental'?'Написать владельцу':l.attributes.kind?'Написать автору':'Сообщение продавцу'}
+          <textarea name="text" maxlength="2000" required>${l.attributes.kind==='wanted'?'Здравствуйте! Могу предложить ':l.attributes.kind==='rental'?'Здравствуйте! Хочу арендовать эту вещь.':contactText(l.attributes.kind)}</textarea>
         </label>
+        ${l.attributes.exchange ? '<button class="btn btn-block" type="button" id="suggest-exchange">Предложить обмен</button>' : ''}
         <button class="btn btn-primary btn-block" type="submit">Написать</button>
       </form>`
     : '<a class="btn btn-primary btn-block" id="login-to-write" href="#/login">Войти, чтобы написать</a>';
@@ -279,19 +320,25 @@ async function listingPage([id], _, isCurrent) {
       <div>
         <div class="panel">
           ${l.photos.length
-            ? `<img id="main-photo" class="gallery-main" src="${esc(l.photos[0])}" alt="${esc(l.title)}">
+            ? `<button class="open-gallery" aria-label="Увеличить фото"><img id="main-photo" class="gallery-main" src="${esc(l.photos[0])}" alt="${esc(l.title)}"></button>
                ${l.photos.length > 1 ? `<div class="thumbs">${l.photos.map((p, i) => `
                  <button type="button" data-photo="${esc(p)}" class="${i === 0 ? 'on' : ''}" aria-label="Фото ${i + 1}"><img src="${esc(p)}" alt=""></button>`).join('')}</div>` : ''}`
-            : `<div class="gallery-main ph ph-${esc(l.category)}" aria-hidden="true">${category(l.category)?.icon ?? '📦'}</div>`}
+            : `<div class="gallery-main ph ph-${esc(l.category)}" aria-hidden="true">${symbol(l.category,l.title)}</div>`}
         </div>
         <div class="panel">
-          <h2>Описание</h2>
+          ${l.status==='active'&&l.moderation==='approved'?`<a class="pill" target="_blank" rel="noopener noreferrer" href="https://t.me/share/url?url=${encodeURIComponent(location.origin+'/item/'+l.id)}&amp;text=${encodeURIComponent(l.title)}">Поделиться в Telegram ↗</a>`:''}
+          ${clip(l.attributes.video)}<h2>Описание</h2>
           <div class="desc">${esc(l.description)}</div>
         </div>
       </div>
       <aside>
         <div class="panel">
-          <div class="price-big">${formatPrice(l.price)}</div>
+          ${l.attributes.store?`<a class="pill" href="#/user/${l.userId}?store=${encodeURIComponent(l.attributes.store)}">${esc(l.attributes.store)}</a>`:''}
+          ${l.promotions?.includes('vip')?'<span class="tag vip">VIP · продвижение</span>':''}
+        ${badges(l)}<div class="price-big">${listingPrice(l)}</div>
+          ${l.attributes.kind==='rental'?'<h2>Календарь аренды</h2><div id="listing-dates"></div><p class="hint">Запросить даты можно в переписке с владельцем.</p>':l.attributes.kind==='wanted'?'<strong>Ищу товар</strong>':''}
+          ${prices.length > 1 ? `<details><summary>История цены</summary>${prices.map(p => `<p>${esc(formatDate(p.time))} · ${listingPrice({...l,price:p.price})}</p>`).join('')}</details>` : ''}
+          ${l.status === 'active' && l.moderation === 'approved' ? '<button class="pill" id="make-qr">QR-код объявления</button><div id="listing-qr"></div>' : ''}
           <dl class="facts">
             <dt>Город</dt><dd>${esc(l.city)}</dd>${extras.detailsHTML(l)}${l.district ? `<dt>Район</dt><dd>${esc(l.district)}</dd>` : ''}<dt>Опубликовано до</dt><dd>${esc(formatDate(l.expiresAt))}</dd>
             ${l.condition !== 'na' ? `<dt>Состояние</dt><dd>${esc(conditionName(l.condition))}</dd>` : ''}
@@ -314,11 +361,35 @@ async function listingPage([id], _, isCurrent) {
       </aside>
     </div>`;
 
+  if (l.attributes.kind==='rental') availabilityCalendar(view.querySelector('#listing-dates'),unavailable);
+  bindGallery(view, l.photos);
+  view.querySelector('#make-qr')?.addEventListener('click', async e => {
+    const box = view.querySelector('#listing-qr');
+    if (box.childElementCount) { box.hidden = !box.hidden; return; }
+    const button = e.currentTarget;
+    button.disabled = true;
+    try {
+      const {image,url} = await api('/api/listings/' + l.id + '/qr');
+      box.innerHTML = `<img alt="QR-код объявления" src="${esc(image)}"><a href="${esc(image)}" download="ryadom-${l.id}.png">Скачать QR-код</a><p class="hint">${esc(url)}</p>`;
+    } catch (err) { toast(err.message); }
+    finally { button.disabled = false; }
+  });
+  api('/api/listings?category=' + encodeURIComponent(l.category)).then(({items}) => {
+    if (!isCurrent()) return;
+    const others = items.filter(item => item.id !== l.id).slice(0,4);
+    if (others.length) view.insertAdjacentHTML('beforeend', `<h2 class="section-gap">Похожие объявления</h2>${gridHtml(others)}`);
+  }).catch(() => { /* Карточка доступна и без рекомендаций. */ });
   await extras.mountListing(l,seller,isCurrent);
   if(!isCurrent()) return;
   document.getElementById('login-to-write')?.addEventListener('click', () => { state.returnTo = location.hash; });
   const contactForm = document.getElementById('contact');
   if (contactForm) {
+    contactForm.querySelector('#suggest-exchange')?.addEventListener('click', () => {
+      const field = contactForm.elements.text;
+      if (field.value === 'Здравствуйте! Ещё актуально?' || !field.value.trim()) field.value = 'Здравствуйте! Предлагаю обмен на ';
+      field.focus();
+      field.setSelectionRange(field.value.length,field.value.length);
+    });
     bindForm(contactForm, async ({ text }) => {
       const { conversationId } = await api(`/api/listings/${l.id}/messages`, { method: 'POST', body: { text } });
       location.hash = `#/messages/${conversationId}`;
@@ -349,10 +420,10 @@ async function myPage(_, __, isCurrent) {
   if (!state.user) return requireLogin();
   const { items } = await api('/api/me/listings');
   if (!isCurrent()) return;
-  const statusLabel = { reserved: 'Забронировано', active: 'Активно', sold: 'Продано', archived: 'Снято' };
+  const statusLabel = { scheduled: 'Запланировано', reserved: 'Забронировано', active: 'Активно', sold: 'Продано', archived: 'Снято' };
   view.innerHTML = `
     <div class="result-head">
-      <h1>Мои объявления</h1><a class="btn btn-small" href="#/drafts">Черновики</a><a class="btn btn-small" href="#/stats">Статистика</a>
+      <h1>Мои объявления</h1><a class="btn btn-primary btn-small" href="#/promotion">Продвижение</a><a class="btn btn-small" href="#/drafts">Черновики</a><a class="btn btn-small" href="#/stats">Статистика</a>
       <a href="#/user/${state.user.id}" class="small">Как меня видят другие</a>
     </div>
     ${items.length ? items.map((l) => `
@@ -360,19 +431,20 @@ async function myPage(_, __, isCurrent) {
         ${photoOrPlaceholder(l, 'row-thumb')}
         <div class="row-main">
           <a class="row-title" href="#/listing/${l.id}">${esc(l.title)}</a>
-          <div class="small"><strong>${formatPrice(l.price)}</strong> · <span class="muted">${l.views} ${plural(l.views, 'просмотр', 'просмотра', 'просмотров')}</span> · <span class="tag${l.status === 'sold' ? ' tag-sold' : ''}">${statusLabel[l.status]}</span>${l.moderation !== 'approved' ? `<span class="tag">${l.moderation === 'pending' ? 'На проверке' : 'Отклонено'}</span>` : ''}</div>
+          <div class="small"><strong>${listingPrice(l)}</strong> · <span class="muted">${l.views} ${plural(l.views, 'просмотр', 'просмотра', 'просмотров')}</span> · <span class="tag${l.status === 'sold' ? ' tag-sold' : ''}">${statusLabel[l.status]}</span>${l.moderation !== 'approved' ? `<span class="tag">${l.moderation === 'pending' ? 'На проверке' : 'Отклонено'}</span>` : ''}</div>
           <div class="row-actions">
             <a class="btn btn-small" href="#/edit/${l.id}">Изменить</a>
-            ${l.status === 'reserved' ? '<a class="btn btn-small" href="#/messages">Управлять бронью в переписке</a>' : l.status === 'active'
+            ${l.status === 'active' && l.attributes.kind ? `<button class="btn btn-small" type="button" data-status="archived" data-id="${l.id}">Снять</button>` : l.status === 'reserved' ? '<a class="btn btn-small" href="#/messages">Управлять бронью в переписке</a>' : l.status === 'active'
               ? `<button class="btn btn-small" type="button" data-status="sold" data-id="${l.id}">Продано</button>
                  <button class="btn btn-small" type="button" data-status="archived" data-id="${l.id}">Снять</button>`
-              : `<button class="btn btn-small" type="button" data-status="active" data-id="${l.id}">Опубликовать снова</button>`}
-            <button class="btn btn-small btn-danger" type="button" data-delete="${l.id}">Удалить</button>${l.status === 'active' && l.moderation === 'approved' && l.expiresAt <= Date.now() + 3*86400000 ? `<button class="btn btn-small" type="button" data-renew="${l.id}">Продлить</button>` : ''}<span class="hint">До ${esc(formatDate(l.expiresAt))}</span>
+              : `<button class="btn btn-small" type="button" data-status="active" data-id="${l.id}">${l.status === 'scheduled' ? 'Опубликовать сейчас' : 'Опубликовать снова'}</button>`}
+            <button class="btn btn-small btn-danger" type="button" data-delete="${l.id}">Удалить</button>${l.status === 'active' && l.moderation === 'approved' && l.expiresAt <= Date.now() + 3*86400000 ? `<button class="btn btn-small" type="button" data-renew="${l.id}">Продлить</button>` : ''}<span class="hint">${l.publishAt ? 'Выход: ' + new Date(l.publishAt).toLocaleString('ru-RU') : 'До ' + esc(formatDate(l.expiresAt))}</span>
           </div>
         </div>
       </div>`).join('')
     : emptyHtml('📦', 'У вас пока нет объявлений.', '<a class="btn btn-primary" href="#/new">Разместить объявление</a>')}`;
 
+  installImport({view,api,toast,render,meta:state.meta});
   view.querySelectorAll('[data-renew]').forEach(button => button.addEventListener('click', async () => { try { await api(`/api/listings/${button.dataset.renew}/renew`, { method: 'POST' }); toast('Публикация продлена'); render(); } catch(e) { toast(e.message); } }));
   view.addEventListener('click', async (event) => {
     const statusBtn = event.target.closest('[data-status]');
@@ -405,8 +477,13 @@ async function inboxPage(_, __, isCurrent) {
   if (!state.user) return requireLogin();
   const { items } = await api('/api/conversations');
   if (!isCurrent()) return;
+  const pinKey = 'ry:' + state.user.id + ':pin:';
+  function pinned(id) {
+    try { return localStorage.getItem(pinKey+id) === 'yes'; } catch { return false; }
+  }
+  items.sort((a,b) => Number(pinned(b.id))-Number(pinned(a.id)));
   view.innerHTML = `<h1>Сообщения</h1>${items.length ? items.map((c) => `
-    <a class="row-item" href="#/messages/${c.id}">
+    <div class="inbox-line"><a class="row-item" href="#/messages/${c.id}">
       ${photoOrPlaceholder(c.listing, 'row-thumb')}
       <div class="row-main">
         <div class="row-title">${esc(c.other.name)}${c.unread ? `<span class="badge">${c.unread}</span>` : ''}</div>
@@ -414,31 +491,56 @@ async function inboxPage(_, __, isCurrent) {
         <div class="small muted ellipsis">${esc(c.lastText)}</div>
       </div>
       <div class="small muted">${esc(formatDate(c.updatedAt))}</div>
-    </a>`).join('') : emptyHtml('💬', 'Здесь появятся ваши переписки с покупателями и продавцами.')}`;
+    </a><button class="pill" data-pin="${c.id}">${pinned(c.id) ? 'Открепить' : 'Закрепить'}</button></div>`).join('') : emptyHtml('💬', 'Здесь появятся ваши переписки с покупателями и продавцами.')}`;
+  view.querySelectorAll('[data-pin]').forEach(button => {
+    button.onclick = () => {
+      try {
+        const id = button.dataset.pin;
+        if (pinned(id)) localStorage.removeItem(pinKey+id);
+        else localStorage.setItem(pinKey+id,'yes');
+        render();
+      } catch { toast('Память браузера недоступна'); }
+    };
+  });
 }
 
 // ---------- profile ----------
 async function userPage([id], query, isCurrent) {
+  const store=query.get('store') || '';
+  const storeParam=store?'&store='+encodeURIComponent(store):'';
   const [profile, listings] = await Promise.all([
     api(`/api/users/${id}`),
-    api(`/api/listings?seller=${id}&page=${encodeURIComponent(query.get('page') || '1')}`),
+    api(`/api/listings?seller=${id}${storeParam}&page=${encodeURIComponent(query.get('page') || '1')}`),
   ]);
   if (!isCurrent()) return;
   const { user: u, reviews, canReview } = profile;
+  const rank = u.reviewCount >= 10 && u.rating >= 4.8 ? 'Высокая оценка' : u.reviewCount >= 3 ? 'Есть отзывы' : '';
+  const badges = [rank, u.reviewCount >= 1 && 'Первый отзыв', listings.total >= 5 && 'Активный продавец'].filter(Boolean);
   view.innerHTML = `
     <div class="panel">
+      <div class="shop-cover ${u.business?'pro-cover ':''}${esc(u.cover || 'blue')}">${u.handle ? `<a href="#/shop/${esc(u.handle)}">@${esc(u.handle)}</a>` : 'Витрина продавца'}</div>
       <div class="seller">
         ${extras.avatarHtml(u)}
         <div>
-          <h1 class="profile-name">${esc(u.name)}</h1>${u.emailVerified ? '<span class="tag">Email подтверждён</span>' : ''}${u.blocked ? '<span class="tag">Аккаунт заблокирован</span>' : ''}<p class="desc">${esc(u.about)}</p><button class="link-btn" id="report-user">Пожаловаться</button>${state.user?.id !== u.id ? `<button class="btn btn-small" id="block-user" type="button">Заблокировать сообщения</button>` : ''}
+          <h1 class="profile-name">${esc(u.name)}</h1>${badges.map(b=>`<span class="tag">${b}</span> `).join('')}${u.emailVerified ? '<span class="tag">Email подтверждён</span>' : ''}${u.blocked ? '<span class="tag">Аккаунт заблокирован</span>' : ''}<p class="desc">${esc(u.about)}</p><button class="link-btn" id="report-user">Пожаловаться</button>${state.user?.id !== u.id ? `<button class="btn btn-small" id="block-user" type="button">Заблокировать сообщения</button>` : ''}
+          <div class="browse-tools">
+          ${u.business?'<span class="tag">Бизнес-витрина</span>':''}
+          ${u.phoneVerified?'<span class="tag">Телефон подтверждён</span>':''}
+          ${u.identityVerified?'<span class="tag">Личность проверена</span>':''}
+          <span class="tag">Завершено сделок · ${u.completed}</span>
+          ${u.completed>=5&&u.rating>=4.5&&u.reviewCount>=3&&u.emailVerified?'<span class="tag">Надёжный продавец</span>':''}</div>
           <div class="small muted">${esc(u.city)} · на сервисе с ${esc(new Date(u.createdAt).toLocaleDateString('ru-RU'))}</div>
           <div class="small">${u.rating ? `${stars(u.rating)} ${u.rating} · ${u.reviewCount} ${plural(u.reviewCount, 'отзыв', 'отзыва', 'отзывов')}` : '<span class="muted">Пока нет отзывов</span>'}</div>
         </div>
       </div>
     </div>
-    <h2 class="section-gap">Объявления (${listings.total})</h2>
+    ${profile.stores.length || store ? `<nav aria-label="Магазины продавца" class="browse-tools">
+      <a class="pill" href="#/user/${id}">Все объявления</a>
+      ${profile.stores.map(s=>`<a class="pill" href="#/user/${id}?store=${encodeURIComponent(s.name)}">${esc(s.name)} · ${s.total}</a>`).join('')}
+    </nav>` : ''}
+    <h2 class="section-gap">${store?esc(store):'Объявления'} (${listings.total})</h2>
     ${listings.items.length ? gridHtml(listings.items) : emptyHtml('📦', 'Сейчас нет активных объявлений.')}
-    ${listings.pages > 1 ? `<div class="pager">${listings.page > 1 ? `<a class="btn" href="#/user/${id}?page=${listings.page-1}">Назад</a>` : ''}<span>${listings.page} / ${listings.pages}</span>${listings.page < listings.pages ? `<a class="btn" href="#/user/${id}?page=${listings.page+1}">Далее</a>` : ''}</div>` : ''}
+    ${listings.pages > 1 ? `<div class="pager">${listings.page > 1 ? `<a class="btn" href="#/user/${id}?page=${listings.page-1}${storeParam}">Назад</a>` : ''}<span>${listings.page} / ${listings.pages}</span>${listings.page < listings.pages ? `<a class="btn" href="#/user/${id}?page=${listings.page+1}${storeParam}">Далее</a>` : ''}</div>` : ''}
     <h2 class="section-gap">Отзывы</h2>
     <div class="panel">
       ${canReview ? `<form id="review" class="section-form"><label class="field">Завершённая сделка<select name="dealId">${profile.deals.map(d=>`<option value="${d.id}">${esc(d.title)}</option>`).join('')}</select></label>
@@ -487,17 +589,22 @@ function loginPage() {
     <form id="login">
       <label class="field">Email <input name="email" type="email" required autocomplete="email"></label>
       <label class="field">Пароль <input name="password" type="password" required autocomplete="current-password"></label>
+      <label class="field">Код двойной проверки <span class="hint">Если подключена</span><input name="code" autocomplete="one-time-code"></label>
       <button class="btn btn-primary btn-block" type="submit">Войти</button>
     </form>
+    ${state.meta.google?'<button class="btn btn-block" id="google-login">Войти через Google</button>':''}
     <p class="small"><a href="#/forgot">Забыли пароль?</a></p><p class="small">Ещё нет аккаунта? <a href="#/register">Зарегистрироваться</a></p>
   </div>`;
+  document.getElementById('google-login')?.addEventListener('click',async()=>{
+    try {location.assign((await api('/api/account/google',{method:'POST',body:{}})).url);} catch(err) {toast(err.message);}
+  });
   bindForm(document.getElementById('login'), async (values) => {
     const { user } = await api('/api/auth/login', { method: 'POST', body: values });
     finishAuth(user);
   });
 }
 
-function registerPage() {
+function registerPage(_,query) {
   if (state.user) { location.hash = '#/'; return; }
   view.innerHTML = `<div class="auth-wrap panel">
     <h1>Регистрация</h1>
@@ -513,6 +620,7 @@ function registerPage() {
     <p class="small">Уже есть аккаунт? <a href="#/login">Войти</a></p>
   </div>`;
   bindForm(document.getElementById('register'), async (values) => {
+    values.invite=query.get('invite');
     const { user } = await api('/api/auth/register', { method: 'POST', body: values });
     finishAuth(user);
   });
@@ -520,12 +628,20 @@ function registerPage() {
 
 // ---------- nav ----------
 function renderNav() {
+  const chatLink=document.querySelector('.dock a[href="#/messages"]');
+  chatLink.textContent=state.user && state.unread?'Чаты ('+state.unread+')':'Чаты';
   nav.innerHTML = state.user ? `
-    <a class="nav-link" href="#/follows" title="Избранные продавцы">Продавцы</a><a class="nav-link" href="#/favorites" title="Избранное" aria-label="Избранное">♡<span class="nav-text"> Избранное</span></a>
-    <a class="nav-link" href="#/messages" title="Сообщения" aria-label="Сообщения">💬<span class="nav-text"> Сообщения</span>${state.unread ? `<span class="badge">${state.unread}</span>` : ''}</a>
-    <a class="nav-link" href="#/me" title="Мои объявления" aria-label="Мои объявления">📦<span class="nav-text"> Мои</span></a>
-    <a class="nav-link" href="#/settings" title="Профиль" aria-label="Настройки профиля">⚙<span class="nav-text"> Профиль</span></a><a class="nav-link" href="#/appeals" title="Мои обжалования">Обжалования</a><a class="nav-link" href="#/searches" title="Сохранённые поиски" aria-label="Сохранённые поиски">⌕</a><a class="nav-link" href="#/notifications" aria-label="Уведомления">🔔${state.notifications ? `<span class="badge">${state.notifications}</span>` : ''}</a>${state.user.role === 'admin' ? '<a class="nav-link" href="#/admin">Модерация</a>' : ''}
-    <button class="link-btn small" id="logout" type="button">Выйти</button>
+    <a class="nav-link wide-nav" href="#/favorites">Избранное</a>
+    <a class="nav-link wide-nav" href="#/messages">Чаты${state.unread ? `<span class="badge">${state.unread}</span>` : ''}</a>
+    <a class="nav-link" href="#/notifications" aria-label="Уведомления"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 10a7 7 0 0 1 14 0v4l2 4H3l2-4zm5 11h4"/></svg>${state.notifications ? `<span class="badge">${state.notifications}</span>` : ''}</a>
+    ${state.user.role === 'admin' ? '<a class="nav-link" href="#/admin" aria-label="Модерация">Мод.<span class="nav-text"> панель</span></a>' : ''}
+    <details class="profile-menu"><summary aria-label="Меню профиля">${esc(state.user.name[0].toUpperCase())}</summary>
+      <div><strong>${esc(state.user.name)}</strong>
+      <a href="#/me">Мои объявления</a><a href="#/promotion">Продвижение</a>
+      <a href="#/settings">Профиль</a><a href="#/account">Вход и защита</a>
+      <a href="#/follows">Продавцы</a><a href="#/searches">Мои поиски</a><a href="#/appeals">Обжалования</a>
+      <button class="link-btn" id="logout" type="button">Выйти</button></div>
+    </details>
     <a class="btn btn-primary btn-small" href="#/new" aria-label="Разместить объявление">+<span class="nav-text"> Объявление</span></a>`
     : `<a class="nav-link" href="#/login">Войти</a>
        <a class="btn btn-primary btn-small" href="#/new" aria-label="Разместить объявление">+<span class="nav-text"> Объявление</span></a>`;
@@ -539,22 +655,41 @@ function renderNav() {
   });
 }
 
+document.addEventListener('click',event=>{
+  const menu=nav.querySelector('details[open]');
+  if(menu && (!menu.contains(event.target)||event.target.closest('a'))) menu.open=false;
+});
+document.addEventListener('keydown',event=>{
+  const menu=nav.querySelector('details[open]');
+  if(menu && event.key==='Escape') {menu.open=false;menu.querySelector('summary').focus();}
+});
 async function refreshNav() {
   try {
     const me = await api('/api/me');
-    state.user = me.user;
-    state.unread = me.unread;
-    state.notifications = me.notifications || 0;
-    renderNav();
+    const changed=JSON.stringify(state.user)!==JSON.stringify(me.user)||state.unread!==me.unread||state.notifications!==(me.notifications||0);
+    state.user=me.user;
+    state.unread=me.unread;
+    state.notifications=me.notifications||0;
+    if(changed) renderNav();
   } catch { /* offline: keep the current header */ }
 }
 
 // ---------- router ----------
-const extras = createFeaturesUI({ api, esc, options, bindForm, toast, view, requireLogin, formatDate, formatPrice, gridHtml, buildHash, refreshNav, render,
+const extras = createFeaturesUI({ api, esc, options, bindForm, toast, view, requireLogin, formatDate, formatPrice, listingPrice, gridHtml, buildHash, refreshNav, render,
   get state() { return state; }, getSignal: () => pageController.signal, setStopPolling: fn => { stopPolling = fn; } });
 
 installSearchSuggestions(api);
+const shelf = discovery({state,view,api,esc,listingPrice,gridHtml,toast,buildHash});
+const pages=hub({api,view,esc,formatDate,state,requireLogin,toast,bindForm,render});
 const routes = [
+  [/^\/account$/,pages.account],
+  [/^\/promotion$/,pages.business],
+  [/^\/desk$/,pages.desk],
+  [/^\/shop\/([a-zA-Z][a-zA-Z0-9_]{2,29})$/, async ([handle], query, current) => {
+    const shop = await api('/api/storefront?handle='+encodeURIComponent(handle));
+    if (current()) return userPage([shop.id], query, current);
+  }],
+  [/^\/(history|picks|popular|compare)$/, shelf.page],
   [/^\/map$/, extras.mapPage],
   [/^\/follows$/, extras.followsPage],
   [/^\/appeals$/, extras.appealsPage],
@@ -598,6 +733,10 @@ async function render() {
   const [rawPath, rawQuery = ''] = (location.hash.slice(1) || '/').split('?');
   const found = routes.map(([regex, page]) => ({ match: regex.exec(rawPath), page })).find((r) => r.match);
   window.scrollTo(0, 0);
+  document.querySelectorAll('.dock a').forEach(a => a.classList.toggle('current', a.hash === '#' + rawPath));
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    view.animate([{opacity:.65, transform:'translateY(4px)'},{opacity:1, transform:'none'}], {duration:180});
+  }
   if (!found) {
     view.innerHTML = emptyHtml('🧭', 'Такой страницы нет.', '<a class="btn" href="#/">На главную</a>');
     return;
@@ -630,15 +769,22 @@ view.addEventListener('click', async (event) => {
 
 searchForm.addEventListener('submit', (event) => {
   event.preventDefault();
+  shelf.remember('queries', searchForm.q.value.trim());
   const [path, rawQuery = ''] = location.hash.slice(1).split('?');
   const params = path === '/' ? Object.fromEntries(new URLSearchParams(rawQuery)) : {};
-  location.hash = buildHash({ ...params, q: searchForm.q.value.trim(), page: '' });
+  location.hash = buildHash({ ...params, ...smartQuery(searchForm.q.value,state.meta), page: '' });
 });
 
 window.addEventListener('hashchange', render);
 
 async function start() {
   try {
+    const callback=new URLSearchParams(location.search);
+    if(callback.has('code') && callback.has('state')) {
+      history.replaceState(null,'','/#/account');
+      try {await api('/api/account/google',{method:'POST',body:Object.fromEntries(callback)});}
+      catch(err) {toast(err.message);history.replaceState(null,'','/#/login');}
+    }
     const [meta, me] = await Promise.all([api('/api/meta'), api('/api/me')]);
     state.meta = meta;
     state.user = me.user;
@@ -654,3 +800,7 @@ async function start() {
 }
 
 start();
+
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('/sw.js').catch(() => console.warn('Режим приложения недоступен'));
+}

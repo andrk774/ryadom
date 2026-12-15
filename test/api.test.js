@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createApp } from '../server/app.js';
+import {createTestApp} from '../scripts/fixture.mjs';
 
 let app;
 let base;
@@ -51,7 +51,7 @@ const listing = (over = {}) => ({
 
 before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ryadom-test-'));
-  app = createApp({ abuseProtection: false, dataDir: dir });
+  app = await createTestApp({ abuseProtection: false, dataDir: dir });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${app.server.address().port}`;
 });

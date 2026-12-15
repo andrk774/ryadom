@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import net from 'node:net';
-import {createApp} from '../server/app.js';
+import {createTestApp} from '../scripts/fixture.mjs';
 import {createBackup,verifyBackup,restoreBackup,cleanupUploads} from '../server/backups.js';
 import {createMailer} from '../server/mail.js';
 import {createAbuse} from '../server/abuse.js';
@@ -13,7 +13,7 @@ import {distanceKm} from '../server/location.js';
 
 async function fixture(t,over={}) {
   const root=path.resolve(os.tmpdir()),dir=fs.mkdtempSync(path.join(root,'ryadom-ops-')),mail=[];
-  const app=createApp({dataDir:dir,abuseProtection:false,sendMail:async m=>mail.push(m),...over});
+  const app=await createTestApp({dataDir:dir,abuseProtection:false,sendMail:async m=>mail.push(m),...over});
   await new Promise(r=>app.server.listen(0,'127.0.0.1',r));
   const base=`http://127.0.0.1:${app.server.address().port}`;
   t.after(async()=>{await app.close();assert.equal(path.dirname(path.resolve(dir)),root);assert.ok(path.basename(dir).startsWith('ryadom-ops-'));fs.rmSync(dir,{recursive:true,force:true});});
@@ -73,11 +73,11 @@ test('expiry reminders deduplicate, listings expire and renewal/republication re
   const f=await fixture(t),seller=await f.register('seller');
   const id=(await seller.post('/api/listings',listing())).data.listing.id;
   assert.equal((await seller.post(`/api/listings/${id}/renew`)).status,400);
-  f.app.db.prepare('UPDATE listings SET expires_at=? WHERE id=?').run(Date.now()+86400000,id);
+  await f.app.db.prepare('UPDATE listings SET expires_at=? WHERE id=?').run(Date.now()+86400000,id);
   await f.app.maintenance();await f.app.maintenance();
   assert.equal((await seller.get('/api/notifications')).data.items.filter(n=>n.kind==='expiry').length,1);
   assert.equal((await seller.post(`/api/listings/${id}/renew`)).status,200);
-  f.app.db.prepare('UPDATE listings SET expires_at=? WHERE id=?').run(Date.now()-1,id);
+  await f.app.db.prepare('UPDATE listings SET expires_at=? WHERE id=?').run(Date.now()-1,id);
   assert.equal((await f.anon.get('/api/listings')).data.total,0);
   await f.app.maintenance();
   assert.equal((await seller.get(`/api/listings/${id}`)).data.listing.status,'archived');
@@ -90,23 +90,23 @@ test('message emails require opt-in and verification, retry on failure, skip rea
   const f=await fixture(t,{sendMail:async m=>{if(failMail)throw new Error('SMTP secret must not be logged');delivered.push(m);}});
   const seller=await f.register('seller'),buyer=await f.register('buyer');
   assert.equal((await seller.patch('/api/me/preferences',{emailNotifications:true})).status,400);
-  f.app.db.prepare('UPDATE users SET email_verified=1 WHERE id=?').run(seller.id);
+  await f.app.db.prepare('UPDATE users SET email_verified=1 WHERE id=?').run(seller.id);
   await seller.patch('/api/me/preferences',{emailNotifications:true});
   const id=(await seller.post('/api/listings',listing())).data.listing.id;
   const conv=(await buyer.post(`/api/listings/${id}/messages`,{text:'Hello'})).data.conversationId;
-  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM mail_jobs').get().n,1);
+  assert.equal((await f.app.db.prepare('SELECT COUNT(*) AS n FROM mail_jobs').get()).n,1);
   failMail=true;
   await f.app.maintenance({now:Date.now()+120000});
-  assert.equal(f.app.db.prepare('SELECT attempts FROM mail_jobs').get().attempts,1);
+  assert.equal((await f.app.db.prepare('SELECT attempts FROM mail_jobs').get()).attempts,1);
   failMail=false;
   await f.app.maintenance({now:Date.now()+400000});
-  assert.equal(f.app.db.prepare('SELECT status FROM mail_jobs').get().status,'sent');
+  assert.equal((await f.app.db.prepare('SELECT status FROM mail_jobs').get()).status,'sent');
   assert.match(delivered.at(-1).text,new RegExp('#/messages/'+conv));
-  f.app.db.prepare("UPDATE mail_jobs SET status='pending',due_at=0").run();
+  await f.app.db.prepare("UPDATE mail_jobs SET status='pending',due_at=0").run();
   const read=(await seller.get(`/api/conversations/${conv}`)).data.messages.map(m=>m.id);
   await seller.post(`/api/conversations/${conv}/read`,{ids:read});
   await f.app.maintenance();
-  assert.equal(f.app.db.prepare('SELECT status FROM mail_jobs').get().status,'skipped');
+  assert.equal((await f.app.db.prepare('SELECT status FROM mail_jobs').get()).status,'skipped');
 });
 
 test('CAPTCHA gates suspicious attempts, validates action/host, prevents token reuse and persists counters',async t=>{
@@ -134,7 +134,7 @@ test('backup includes referenced photos, verifies checksums, restores data and c
   const {url}=await response.json();
   await seller.post('/api/listings',listing({photos:[url]}));
   const orphan='a'.repeat(32)+'.webp';fs.writeFileSync(path.join(f.dir,'uploads',orphan),png);
-  f.app.db.prepare('INSERT INTO uploads(filename,user_id,created_at) VALUES (?,?,0)').run(orphan,seller.id);
+  await f.app.db.prepare('INSERT INTO uploads(filename,user_id,created_at) VALUES (?,?,0)').run(orphan,seller.id);
   const backup=await createBackup(f.app.db,f.dir);
   const verified=await verifyBackup(backup);assert.equal(verified.files,2);
   const restored=path.join(f.dir,'restored');
@@ -151,7 +151,7 @@ test('operations dashboard is admin-only and health endpoint works',async t=>{
   const f=await fixture(t),user=await f.register('owner');
   assert.equal((await f.anon.get('/api/health')).data.status,'ok');
   assert.equal((await user.get('/api/admin/operations')).status,403);
-  f.app.db.prepare("UPDATE users SET role='admin' WHERE id=?").run(user.id);
+  await f.app.db.prepare("UPDATE users SET role='admin' WHERE id=?").run(user.id);
   await f.app.maintenance();
   const data=(await user.get('/api/admin/operations')).data;
   assert.equal(data.state.backup.verified,true);assert.ok(data.state.maintenance.at);

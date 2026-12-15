@@ -8,22 +8,36 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "start": "node --disable-warning=ExperimentalWarning server/index.js",
-    "dev": "node --disable-warning=ExperimentalWarning --watch server/index.js",
+    "start": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/index.js",
+    "dev": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning --watch server/index.js",
     "test": "node --disable-warning=ExperimentalWarning --test",
-    "admin": "node --disable-warning=ExperimentalWarning scripts/admin.mjs",
-    "test:browser": "node --disable-warning=ExperimentalWarning scripts/browser-smoke.mjs && node --disable-warning=ExperimentalWarning scripts/browser-market.mjs",
-    "backup": "node --disable-warning=ExperimentalWarning scripts/maintenance.mjs backup",
-    "backup:verify": "node --disable-warning=ExperimentalWarning scripts/maintenance.mjs verify",
-    "restore": "node --disable-warning=ExperimentalWarning scripts/maintenance.mjs restore",
-    "cleanup": "node --disable-warning=ExperimentalWarning scripts/maintenance.mjs cleanup"
+    "admin": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning scripts/admin.mjs",
+    "test:browser": "node --disable-warning=ExperimentalWarning scripts/browser-smoke.mjs && node --disable-warning=ExperimentalWarning scripts/browser-market.mjs && node --disable-warning=ExperimentalWarning scripts/browser-browse.mjs && node --disable-warning=ExperimentalWarning scripts/browser-seller.mjs && node --disable-warning=ExperimentalWarning scripts/browser-social.mjs && node --disable-warning=ExperimentalWarning scripts/browser-neighbors.mjs && node --disable-warning=ExperimentalWarning scripts/browser-hub.mjs",
+    "backup": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning scripts/maintenance.mjs backup",
+    "backup:verify": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning scripts/maintenance.mjs verify",
+    "restore": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning scripts/maintenance.mjs restore",
+    "cleanup": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning scripts/maintenance.mjs cleanup",
+    "catalog:pg": "node scripts/catalog-pg.mjs",
+    "mobile": "node scripts/mobile.mjs",
+    "db:import": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning scripts/maintenance.mjs import"
   },
   "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/core": "^7.6.11",
+    "@capacitor/ios": "^7.6.11",
+    "exceljs": "4.4.0",
+    "jose": "^6.3.1",
     "leaflet": "1.9.4",
     "nodemailer": "^10.4.0",
-    "sharp": "^0.35.5"
+    "otpauth": "^9.6.0",
+    "pg": "^8.23.1",
+    "qrcode": "1.5.4",
+    "sharp": "^0.35.5",
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
+    "@capacitor/cli": "^7.6.11",
+    "@electric-sql/pglite": "^0.6.3",
     "playwright": "^1.65.0"
   }
 }

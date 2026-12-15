@@ -1,20 +1,10 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { openDb } from '../server/db.js';
+import {openPostgres} from '../server/postgres.js';
 
-const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const file = path.join(process.env.DATA_DIR || path.join(root, 'data'), 'ryadom.db');
-const email = process.argv[2]?.trim().toLowerCase();
-if (!email || !fs.existsSync(file)) {
-  console.error('Сначала запустите сервер и зарегистрируйте аккаунт. Затем: npm run admin -- email@example.com');
-  process.exitCode = 1;
-} else {
-  const db = openDb(file);
-  try {
-    const user = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
-    if (!user) throw new Error('Аккаунт не найден');
-    db.prepare("UPDATE users SET role = 'admin', blocked = 0 WHERE id = ?").run(user.id);
-    console.log('Аккаунту назначена роль модератора. Обновите страницу.');
-  } finally { db.close(); }
-}
+const email=process.argv[2]?.trim().toLowerCase();
+if(!email) throw Error('Укажите email зарегистрированного пользователя');
+const db=await openPostgres();
+try {
+  const result=await db.prepare("UPDATE users SET role='admin',blocked=0 WHERE email=?").run(email);
+  if(!result.changes) throw Error('Аккаунт не найден');
+  console.log('Аккаунту назначена роль модератора. Обновите страницу.');
+} finally {await db.close();}

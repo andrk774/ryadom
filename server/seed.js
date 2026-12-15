@@ -56,35 +56,41 @@ export async function seed(db) {
   const now = Date.now();
   const hash = await hashPassword('demo12345');
   const insertUser = db.prepare('INSERT INTO users (name, email, password_hash, city, created_at) VALUES (?, ?, ?, ?, ?)');
-  const userIds = USERS.map(([name, email, city], i) =>
-    Number(insertUser.run(name, email, hash, city, now - (400 - i * 40) * 86400000).lastInsertRowid));
+  const userIds = await series(USERS,async ([name, email, city], i) =>
+    Number((await insertUser.run(name, email, hash, city, now - (400 - i * 40) * 86400000)).lastInsertRowid));
 
   const insertListing = db.prepare(`INSERT INTO listings
     (user_id, title, description, price, category, city, condition, search_text, views, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  const listingIds = LISTINGS.map(([seller, category, condition, price, title, description], i) => {
+  const listingIds = await series(LISTINGS,async ([seller, category, condition, price, title, description], i) => {
     const created = now - (i * 7 + 1) * 3600000;
-    return Number(insertListing.run(
+    return Number((await insertListing.run(
       userIds[seller], title, description, price, category, USERS[seller][2], condition,
       searchText(title, description), (i * 37) % 300 + 5, created, created,
-    ).lastInsertRowid);
+    )).lastInsertRowid);
   });
 
   // A demo chat with an unread message, so the inbox has something to show for Anna.
-  const conv = Number(db.prepare('INSERT INTO conversations (listing_id, buyer_id, seller_id, updated_at) VALUES (?, ?, ?, ?)')
-    .run(listingIds[0], userIds[1], userIds[0], now - 600000).lastInsertRowid);
+  const conv = Number((await db.prepare('INSERT INTO conversations (listing_id, buyer_id, seller_id, updated_at) VALUES (?, ?, ?, ?)')
+    .run(listingIds[0], userIds[1], userIds[0], now - 600000)).lastInsertRowid);
   const insertMessage = db.prepare('INSERT INTO messages (conversation_id, sender_id, text, created_at, read_at) VALUES (?, ?, ?, ?, ?)');
-  insertMessage.run(conv, userIds[1], 'Здравствуйте! Телефон ещё продаётся?', now - 3600000, now - 3000000);
-  insertMessage.run(conv, userIds[0], 'Да, можно посмотреть вечером у метро.', now - 2900000, now - 2800000);
-  insertMessage.run(conv, userIds[1], 'Отлично, смогу подъехать к семи.', now - 600000, null);
+  await insertMessage.run(conv, userIds[1], 'Здравствуйте! Телефон ещё продаётся?', now - 3600000, now - 3000000);
+  await insertMessage.run(conv, userIds[0], 'Да, можно посмотреть вечером у метро.', now - 2900000, now - 2800000);
+  await insertMessage.run(conv, userIds[1], 'Отлично, смогу подъехать к семи.', now - 600000, null);
 
   const insertReview = db.prepare('INSERT INTO reviews (seller_id, author_id, rating, text, created_at) VALUES (?, ?, ?, ?, ?)');
-  [
+  await series([
     [0, 1, 5, 'Всё как в описании, встретились вовремя.'],
     [0, 2, 4, 'Хороший продавец, немного уступил в цене.'],
     [1, 3, 5, 'Велосипед в отличном состоянии, спасибо!'],
     [2, 4, 5, 'Приятное общение, быстро договорились.'],
-  ].forEach(([seller, author, rating, text], i) =>
-    insertReview.run(userIds[seller], userIds[author], rating, text, now - (i + 1) * 86400000 * 3));
-  db.prepare('UPDATE listings SET expires_at = ? WHERE expires_at = 0').run(now + 30 * 86400000);
+  ],async ([seller, author, rating, text], i) =>
+    await insertReview.run(userIds[seller], userIds[author], rating, text, now - (i + 1) * 86400000 * 3));
+  await db.prepare('UPDATE listings SET expires_at = ? WHERE expires_at = 0').run(now + 30 * 86400000);
+}
+
+async function series(items,fn) {
+  const result=[];
+  for(const [index,item] of items.entries()) result.push(await fn(item,index));
+  return result;
 }

@@ -20,6 +20,29 @@ export function validateAttributes(category, input, fail) {
   if (input === undefined) return {};
   if (!input || typeof input !== 'object' || Array.isArray(input)) fail(400, 'Некорректные характеристики');
   const result = {};
+  if (input.kind && input.kind !== 'sale') {
+    if (!['rental','wanted','task','group','lost','found'].includes(input.kind)) fail(400,'Неизвестный тип объявления');
+    result.kind = input.kind;
+  }
+  if(input.store) {
+    if(typeof input.store!=='string' || input.store.trim().length<2 || input.store.length>50)
+      fail(400,'Название магазина должно содержать от 2 до 50 символов');
+    result.store=input.store.trim();
+  }
+  if (input.video) result.video=input.video;
+  if (input.urgent===true) result.urgent=true;
+  if (input.bundle) {
+    if (typeof input.bundle !== 'string') fail(400,'Проверьте состав комплекта');
+    const lines = input.bundle.split('\n').map(s => s.trim()).filter(Boolean);
+    if (lines.length < 2 || lines.length > 20 || lines.some(s=>s.length>100)) {
+      fail(400,'В комплекте должно быть от 2 до 20 позиций, до 100 символов в строке');
+    }
+    result.bundle = lines.join('\n');
+  }
+  if (input.exchange) {
+    if (typeof input.exchange !== 'string' || !input.exchange.trim() || input.exchange.length>300) fail(400,'Укажите условия обмена до 300 символов');
+    result.exchange = input.exchange.trim();
+  }
   for (const field of FIELDS[category] || []) {
     let v = input[field.id];
     if (v === '' || v === null || v === undefined) continue;
@@ -41,6 +64,28 @@ export function validateAttributes(category, input, fail) {
 export function listingFilters(query, alias = 'l') {
   const where = [], args = [];
   const text = s => String(s).toLowerCase().replaceAll('ё', 'е');
+  if (['rental','wanted','task','group','lost','found'].includes(query.get('format'))) {
+    where.push(`json_extract(${alias}.attributes,'$.kind') = ?`);
+    args.push(query.get('format'));
+  }
+  const kind = "json_extract("+alias+".attributes,'$.kind')";
+  if (query.get('format')==='neighbors') where.push(kind+" IN ('task','group','lost','found')");
+  if (query.get('format')==='discount') where.push(kind+" IS NULL",`${alias}.price < (SELECT price FROM price_history WHERE listing_id=${alias}.id ORDER BY id DESC LIMIT 1 OFFSET 1)`);
+  if (query.get('format')==='urgent') {
+    where.push(`json_extract(${alias}.attributes,'$.urgent') IS NOT NULL AND ${alias}.created_at>?`);
+    args.push(Date.now()-3*86400000);
+  }
+  if(query.get('store') && query.get('seller')) {
+    where.push(`json_extract(${alias}.attributes,'$.store')=?`);
+    args.push(query.get('store'));
+  }
+  if (!query.get('format') && query.get('max')==='0') where.push(kind+" IS NULL");
+  if (query.get('format') === 'bundle') where.push(`json_extract(${alias}.attributes,'$.bundle') IS NOT NULL`);
+  if (query.get('format') === 'exchange') where.push(`json_extract(${alias}.attributes,'$.exchange') IS NOT NULL`);
+  if (['1', '7', '30'].includes(query.get('days'))) {
+    where.push(`${alias}.created_at >= ?`);
+    args.push(Date.now() - Number(query.get('days')) * 86400000);
+  }
   if (query.get('district')) { where.push(`${alias}.district = ?`); args.push(query.get('district').trim()); }
   if (query.get('lat') !== null && query.get('lon') !== null && query.get('radius')) {
     const [lat,lon,radius] = ['lat','lon','radius'].map(k=>Number(query.get(k)));
@@ -67,8 +112,8 @@ export function listingFilters(query, alias = 'l') {
       if (value === null || value === '') continue;
       if (field.type === 'number') {
         if (!Number.isFinite(Number(value))) continue;
-        where.push(`${json} ${op} ?`); args.push(Number(value));
-      } else { where.push(`${json} = ? COLLATE NOCASE`); args.push(value.trim()); }
+        where.push(`CAST(${json} AS NUMERIC) ${op} ?`); args.push(Number(value));
+      } else { where.push(`lower(${json}) = lower(?)`); args.push(value.trim()); }
     }
   }
   return { where, args };

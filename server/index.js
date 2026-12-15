@@ -1,3 +1,5 @@
+import {openPostgres} from './postgres.js';
+import {existsSync} from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp } from './app.js';
@@ -15,8 +17,22 @@ if (production && (!process.env.TURNSTILE_SITE_KEY || !process.env.TURNSTILE_SEC
 const listingDays = Number(process.env.LISTING_DAYS || 30);
 if (!Number.isInteger(listingDays) || listingDays < 1 || listingDays > 365) throw new Error('LISTING_DAYS: целое число от 1 до 365');
 
+const db=await openPostgres();
+const empty=!(await db.prepare('SELECT 1 FROM users LIMIT 1').get());
+if(empty && existsSync(path.join(dataDir,'ryadom.db')) &&
+   !await db.prepare('SELECT 1 FROM schema_versions WHERE imported_at IS NOT NULL').get()) {
+  await db.close();
+  throw Error('Найдена прежняя база SQLite. Выполните npm run db:import перед запуском.');
+}
 const app = createApp({
+  db,
   dataDir, baseUrl,
+  sendSms:process.env.SMS_RU_KEY?async(phone,code)=>{
+    const response=await fetch('https://sms.ru/sms/send',{method:'POST',signal:AbortSignal.timeout(12000),
+      body:new URLSearchParams({api_id:process.env.SMS_RU_KEY,to:phone.slice(1),msg:'Код Рядом '+code,json:'1'})});
+    const result=await response.json();
+    if(result.sms?.[phone.slice(1)]?.status!=='OK') throw Error('SMS delivery failed');
+  }:null,
   sendMail: createMailer({ dataDir, production }),
   moderationRequired: process.env.MODERATION_REQUIRED !== '0',
   cookieSecure: production || process.env.COOKIE_SECURE === '1',
@@ -28,13 +44,16 @@ const app = createApp({
 });
 
 // Demo accounts have a public password, so they never get created in production.
-if (!production && !app.db.prepare('SELECT 1 AS ok FROM users LIMIT 1').get()) {
-  await seed(app.db);
+if (!production && process.env.SEED_DEMO==='1' && empty) {
+  await db.transaction(async()=>{
+    await db.lock('seed');
+    if(!await db.prepare('SELECT 1 FROM users LIMIT 1').get()) await seed(db);
+  });
   console.log('Добавлены демо-данные. Вход: anna@example.com / demo12345');
 }
 
 app.server.listen(port, host, () => {
-  console.log(`Рядом запущен: http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
+  console.log(`Рядом запущен (PostgreSQL): http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
 });
 let stopping = false;
 const maintain = () => app.maintenance().catch(() => console.error(JSON.stringify({event:'maintenance_failed'})));

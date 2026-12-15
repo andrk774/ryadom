@@ -4,11 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Рядом — объявления от людей поблизости</title>
+  <link rel="manifest" href="/app.webmanifest">
+  <meta name="theme-color" content="#344bcc">
   <meta name="description" content="Покупайте и продавайте вещи, авто и услуги рядом с домом.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="/styles.css">
   <script defer src="/vendor/leaflet/leaflet.js"></script>
+  <link rel="stylesheet" href="/browse.css">
 </head>
 <body>
   <header class="topbar">
@@ -18,10 +21,13 @@
         <input name="q" type="search" placeholder="Что ищете? Например, велосипед" aria-label="Поиск по объявлениям" autocomplete="off">
         <button class="btn btn-primary" type="submit">Найти</button>
       </form>
-      <nav id="nav" class="nav" aria-label="Основное меню"></nav>
+      <button id="theme" class="pill" type="button" aria-label="Тёмная тема">☾</button><nav id="nav" class="nav" aria-label="Основное меню"></nav>
     </div>
   </header>
   <main id="view" class="page"></main>
+  <nav class="dock" aria-label="Быстрые действия">
+    <a href="#/">Главная</a><a href="#/favorites">Избранное</a><a href="#/new" aria-label="Создать">＋</a><a href="#/messages">Чаты</a><a href="#/me">Мои</a>
+  </nav>
   <footer class="footer">
     <div class="page-inner">Рядом — объявления от людей поблизости. Встречайтесь в людных местах и не переводите предоплату незнакомцам.</div>
   </footer>

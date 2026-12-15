@@ -1,11 +1,18 @@
+import {accounts} from './account.js';
+import {business} from './business.js';
+import {assist} from './assist.js';
+import {channels} from './channels.js';
+import {encodeClip} from './media.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { openDb, normalizeText, searchText } from './db.js';
+import { normalizeText, searchText } from './db.js';
 import { CATEGORIES, CITIES, CONDITIONS } from './catalog.js';
+import { installSocial } from './social.js';
+import QRCode from 'qrcode';
 import sharp from 'sharp';
 import { FIELDS, validateAttributes, listingFilters } from './fields.js';
 import { installFeatures, notifyMatches } from './features.js';
@@ -23,10 +30,13 @@ const MAX_JSON = 64 * 1024;
 const MAX_UPLOAD = 10 * 1024 * 1024;
 const MAX_PHOTOS = 10;
 const PAGE_SIZE = 24;
+const CLIP_NAME = /^[a-f0-9]{32}\.(ogg|webm)$/;
 const UPLOAD_NAME = /^[a-f0-9]{32}\.(jpg|png|webp)$/;
 const MIME = {
+  '.webmanifest': 'application/manifest+json',
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml',
+  '.ogg':'audio/ogg', '.webm':'video/webm',
   '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp',
 };
 const SORTS = {
@@ -83,12 +93,12 @@ const toInt = (value) => {
   return Number.isSafeInteger(n) && n >= 0 ? n : null;
 };
 
-export function createApp({ dataDir, cookieSecure = false, trustProxy = false, moderationRequired = false,
+export function createApp({ db, dataDir, cookieSecure = false, trustProxy = false, moderationRequired = false,
   baseUrl = 'http://127.0.0.1:3000', sendMail = createMailer({ dataDir }), listingDays = 30, backupDir,
-  abuseProtection = true, captchaSiteKey = '', captchaSecretKey = '', verifyCaptcha }) {
+  abuseProtection = true, captchaSiteKey = '', captchaSecretKey = '', verifyCaptcha, config=process.env, sendSms }) {
   const uploadsDir = path.join(dataDir, 'uploads');
   fs.mkdirSync(uploadsDir, { recursive: true });
-  const db = openDb(path.join(dataDir, 'ryadom.db'));
+  if(!db) throw Error('PostgreSQL connection required');
   const q = (sql) => db.prepare(sql);
 
   const abuse = createAbuse({ db, fail, siteKey: captchaSiteKey, secretKey: captchaSecretKey, hostname: new URL(baseUrl).hostname, verifyCaptcha });
@@ -106,40 +116,44 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
   function sessionCookie(value, maxAge) {
     return `sid=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${cookieSecure ? '; Secure' : ''}`;
   }
-  function startSession(res, userId) {
+  async function startSession(res, userId, alert=false) {
     const token = crypto.randomBytes(32).toString('base64url');
-    q('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
-    q('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
+    await q('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
+    await q('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
       .run(tokenHash(token), userId, Date.now() + SESSION_TTL);
+    await account.record(res,userId,tokenHash(token),alert);
     res.setHeader('Set-Cookie', sessionCookie(token, SESSION_TTL / 1000));
   }
   function sessionToken(req) {
     const match = /(?:^|;\s*)sid=([^;]+)/.exec(req.headers.cookie || '');
     return match ? match[1] : null;
   }
-  function currentUser(req) {
+  async function currentUser(req) {
     const token = sessionToken(req);
     if (!token) return null;
-    return q(`SELECT u.* FROM sessions s
+    return await q(`SELECT u.* FROM sessions s
               JOIN users u ON u.id = s.user_id
               WHERE s.token_hash = ? AND s.expires_at > ? AND u.blocked = 0`).get(tokenHash(token), Date.now()) || null;
   }
-  const publicUser = (u) => ({ id: u.id, name: u.name, email: u.email, city: u.city, createdAt: u.created_at,
-    about: u.about, avatar: u.avatar, emailVerified: Boolean(u.email_verified), role: u.role, emailNotifications: Boolean(u.email_notifications) });
+  const storefront = async id => await q('SELECT handle, cover FROM storefronts WHERE user_id=?').get(id) || {};
+  const publicUser = async (u) => ({ id: u.id, name: u.name, email: u.email, city: u.city, createdAt: u.created_at,
+    ...await storefront(u.id), about: u.about, avatar: u.avatar, emailVerified: Boolean(u.email_verified), role: u.role, emailNotifications: Boolean(u.email_notifications) });
 
   // --- serializers ---
-  function sellerSummary(userId) {
-    const u = q('SELECT id, name, city, created_at, about, avatar, email_verified, blocked FROM users WHERE id = ?').get(userId);
-    const r = q('SELECT AVG(rating) AS avg, COUNT(*) AS n FROM reviews WHERE seller_id = ? AND hidden=0').get(userId);
+  async function sellerSummary(userId) {
+    const u = await q('SELECT id, name, city, created_at, about, avatar, email_verified, blocked FROM users WHERE id = ?').get(userId);
+    const r = await q('SELECT AVG(rating) AS avg, COUNT(*) AS n FROM reviews WHERE seller_id = ? AND hidden=0').get(userId);
     return {
       id: u.id, name: u.name, city: u.city, createdAt: u.created_at, about: u.about, avatar: u.avatar, emailVerified: Boolean(u.email_verified), blocked: Boolean(u.blocked),
-      rating: r.n ? Math.round(r.avg * 10) / 10 : null, reviewCount: r.n,
+      ...await storefront(userId),...await account.trust(userId),business:!!await biz.active(userId,'business'), rating: r.n ? Math.round(r.avg * 10) / 10 : null, reviewCount: r.n,
     };
   }
-  const serialize = (l) => ({
+  const serialize = async (l) => ({
+    promotions:await biz.flags(l.id),
     id: l.id, title: l.title, description: l.description, price: l.price,
     category: l.category, city: l.city, condition: l.condition, status: l.status,
     photos: JSON.parse(l.photos), views: l.views, userId: l.user_id,
+    publishAt: l.status === 'scheduled' ? l.created_at : null,
     createdAt: l.created_at, updatedAt: l.updated_at, isFavorite: Boolean(l.is_favorite),
     attributes: JSON.parse(l.attributes || '{}'), moderation: l.moderation, moderationNote: l.moderation_note, district: l.district, latitude: l.latitude, longitude: l.longitude, expiresAt: l.expires_at,
   });
@@ -147,20 +161,20 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
       SELECT 1 FROM favorites f WHERE f.listing_id = l.id AND f.user_id = ?
     ) AS is_favorite FROM listings l`;
 
-  function getListing(id, viewer) {
-    const row = q(`${SELECT_LISTING} WHERE l.id = ? AND l.status != 'deleted'`).get(viewer?.id ?? 0, id);
+  async function getListing(id, viewer) {
+    const row = await q(`${SELECT_LISTING} WHERE l.id = ? AND l.status != 'deleted'`).get(viewer?.id ?? 0, id);
     if (!row) fail(404, 'Объявление не найдено');
     if (viewer?.id !== row.user_id && viewer?.role !== 'admin' &&
-      (row.moderation !== 'approved' || q('SELECT blocked FROM users WHERE id = ?').get(row.user_id).blocked)) fail(404, 'Объявление не найдено');
+      (row.status === 'scheduled' || row.moderation !== 'approved' || (await q('SELECT blocked FROM users WHERE id = ?').get(row.user_id)).blocked)) fail(404, 'Объявление не найдено');
     return row;
   }
-  function getOwnListing(id, user) {
-    const row = getListing(id, user);
+  async function getOwnListing(id, user) {
+    const row = await getListing(id, user);
     if (row.user_id !== user.id) fail(403, 'Это не ваше объявление');
     return row;
   }
 
-  function validateListing(input, user) {
+  async function validateListing(input, user) {
     const title = str(input.title);
     const description = str(input.description);
     const price = toInt(input.price);
@@ -171,18 +185,26 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
     if (!CATEGORIES.some((c) => c.id === category)) fail(400, 'Выберите категорию');
     if (!CITIES.includes(city)) fail(400, 'Выберите город');
     if (!CONDITIONS.some((c) => c.id === condition)) fail(400, 'Выберите состояние');
+    if(input.attributes?.kind==='found' && price!==0) fail(400,'Укажите нулевую цену для найденной вещи');
     const photos = input.photos ?? [];
-    validatePhotos(photos, user, false);
+    await validatePhotos(photos, user, false);
+    await validateVideo(input.attributes?.video,user);
     return { title, description, price, category, city, condition, photos: [...new Set(photos)], attributes: validateAttributes(category, input.attributes, fail), ...locationFields(input, fail) };
   }
 
-  function validatePhotos(photos, user, privatePhotos = false) {
+  async function validateVideo(url,user) {
+    if(!url) return;
+    if(typeof url!=='string' || !/^\/uploads\/[a-f0-9]{32}\.webm$/.test(url) ||
+      !await q('SELECT 1 FROM uploads WHERE filename=? AND user_id=? AND private=0').get(url.slice(9),user.id))
+      fail(400,'Выберите своё видео для объявления');
+  }
+  async function validatePhotos(photos, user, privatePhotos = false) {
     if (!Array.isArray(photos)) fail(400, 'Некорректные фотографии');
     if (photos.length > MAX_PHOTOS) fail(400, `Не больше ${MAX_PHOTOS} фотографий`);
     for (const url of photos) {
       const name = typeof url === 'string' && url.startsWith('/uploads/') ? url.slice(9) : '';
-      const owned = UPLOAD_NAME.test(name)
-        && q('SELECT 1 AS ok FROM uploads WHERE filename = ? AND user_id = ? AND private = ?').get(name, user.id, Number(privatePhotos));
+      const owned = (UPLOAD_NAME.test(name) || (privatePhotos && CLIP_NAME.test(name)))
+        && await q('SELECT 1 AS ok FROM uploads WHERE filename = ? AND user_id = ? AND private = ?').get(name, user.id, Number(privatePhotos));
       if (!owned) fail(400, 'Некорректная фотография');
     }
     return photos;
@@ -194,20 +216,21 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
     return ctx.user;
   }
 
-  function addMessage(conversationId, senderId, rawText, attachments = []) {
+  async function addMessage(conversationId, senderId, rawText, attachments = []) {
     const text = str(rawText);
-    if ((!text && !attachments.length) || text.length > 2000) fail(400, 'Добавьте текст или фотографию (до 2000 символов)');
-    validatePhotos(attachments, { id: senderId }, true);
-    if (attachments.length > 3) fail(400, 'До 3 фотографий в сообщении');
-    const conv = q('SELECT * FROM conversations WHERE id = ?').get(conversationId);
-    if (operations.isBlocked(conv.buyer_id, conv.seller_id)) fail(403, 'Переписка недоступна: один из участников заблокирован');
-    if (q('SELECT 1 FROM users WHERE id IN (?,?) AND blocked = 1').get(conv.buyer_id, conv.seller_id)) fail(403, 'Участник переписки заблокирован');
-    limit(`msg:${senderId}`, 60, 60_000);
+    if ((!text && !attachments.length) || text.length > 2000) fail(400, 'Добавьте текст или вложение (до 2000 символов)');
+    await validatePhotos(attachments, { id: senderId }, true);
+    if (attachments.length > 3) fail(400, 'До 3 вложений в сообщении');
+    const conv = await q('SELECT * FROM conversations WHERE id = ?').get(conversationId);
+    if (await operations.isBlocked(conv.buyer_id, conv.seller_id)) fail(403, 'Переписка недоступна: один из участников заблокирован');
+    if (await q('SELECT 1 FROM users WHERE id IN (?,?) AND blocked = 1').get(conv.buyer_id, conv.seller_id)) fail(403, 'Участник переписки заблокирован');
+    await limit(`msg:${senderId}`, 60, 60_000);
     const now = Date.now();
-    q('INSERT INTO messages (conversation_id, sender_id, text, attachments, created_at) VALUES (?, ?, ?, ?, ?)')
+    const inserted = await q('INSERT INTO messages (conversation_id, sender_id, text, attachments, created_at) VALUES (?, ?, ?, ?, ?)')
       .run(conversationId, senderId, text, JSON.stringify(attachments), now);
-    q('UPDATE conversations SET updated_at = ? WHERE id = ?').run(now, conversationId);
-    operations.messageSent(conv, senderId);
+    await q('UPDATE conversations SET updated_at = ? WHERE id = ?').run(now, conversationId);
+    await operations.messageSent(conv, senderId);
+    return Number(inserted.lastInsertRowid);
   }
 
   // --- routes ---
@@ -217,19 +240,23 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
     routes.push({ method, regex, handler, options });
   }
 
-  route('GET', '/api/meta', () => ({ categories: CATEGORIES, cities: CITIES, conditions: CONDITIONS, fields: FIELDS, moderationRequired, listingDays, captchaSiteKey }));
+  const shared={db,q,route,fail,requireUser,limit,config,baseUrl};
+  const account=accounts({...shared,verifyPassword,startSession,sessionToken,sendSms});
+  const channel=channels(shared);
+  const helper=assist({...shared,uploadsDir,validatePhotos});
+  route('GET', '/api/meta', () => ({ categories: CATEGORIES, cities: CITIES, conditions: CONDITIONS, fields: FIELDS,google:account.google,pushKey:channel.publicKey,ai:helper.ai, moderationRequired, listingDays, captchaSiteKey }));
 
-  route('GET', '/api/me', ({ user }) => {
+  route('GET', '/api/me', async ({ user }) => {
     if (!user) return { user: null, unread: 0 };
-    const { n } = q(`SELECT COUNT(*) AS n FROM messages m
+    const { n } = await q(`SELECT COUNT(*) AS n FROM messages m
       JOIN conversations c ON c.id = m.conversation_id
       WHERE (c.buyer_id = ? OR c.seller_id = ?) AND m.sender_id != ? AND m.read_at IS NULL`)
       .get(user.id, user.id, user.id);
-    return { user: publicUser(user), unread: n, notifications: q('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL').get(user.id).n };
+    return { user: await publicUser(user), unread: n, notifications: (await q('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL').get(user.id)).n };
   });
 
   route('POST', '/api/auth/register', async ({ req, res, body }) => {
-    limit(`auth:${clientIp(req)}`, 30, 600_000);
+    await limit(`auth:${clientIp(req)}`, 30, 600_000);
     const name = str(body.name);
     const email = str(body.email).toLowerCase();
     const password = typeof body.password === 'string' ? body.password : '';
@@ -238,44 +265,46 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
     if (email.length > 200 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Некорректный email');
     if (password.length < 8 || password.length > 200) fail(400, 'Пароль: минимум 8 символов');
     const hash = await hashPassword(password);
-    if (q('SELECT 1 AS ok FROM users WHERE email = ?').get(email)) fail(409, 'Этот email уже зарегистрирован');
-    const { lastInsertRowid } = q('INSERT INTO users (name, email, password_hash, city, created_at) VALUES (?, ?, ?, ?, ?)')
+    if (await q('SELECT 1 AS ok FROM users WHERE email = ?').get(email)) fail(409, 'Этот email уже зарегистрирован');
+    const { lastInsertRowid } = await q('INSERT INTO users (name, email, password_hash, city, created_at) VALUES (?, ?, ?, ?, ?)')
       .run(name, email, hash, city, Date.now());
     const id = Number(lastInsertRowid);
-    startSession(res, id);
-    try { await features.issueToken(q('SELECT * FROM users WHERE id = ?').get(id), 'verify'); }
+    await biz.refer(id,body.invite);
+    await startSession(res, id);
+    try { await features.issueToken(await q('SELECT * FROM users WHERE id = ?').get(id), 'verify'); }
     catch { console.error('Не удалось отправить подтверждение почты'); }
-    return { user: publicUser(q('SELECT * FROM users WHERE id = ?').get(id)) };
+    return { user: await publicUser(await q('SELECT * FROM users WHERE id = ?').get(id)) };
   }, { status: 201 });
 
   // Verifying against a dummy hash keeps response time the same for unknown emails.
   const dummyHash = `${'0'.repeat(32)}:${crypto.scryptSync('x', '0'.repeat(32), 64).toString('hex')}`;
   route('POST', '/api/auth/login', async ({ req, res, body }) => {
-    limit(`auth:${clientIp(req)}`, 30, 600_000);
+    await limit(`auth:${clientIp(req)}`, 30, 600_000);
     const email = str(body.email).toLowerCase();
     const password = typeof body.password === 'string' ? body.password.slice(0, 200) : '';
-    const row = q('SELECT * FROM users WHERE email = ?').get(email);
+    const row = await q('SELECT * FROM users WHERE email = ?').get(email);
     const ok = await verifyPassword(password, row ? row.password_hash : dummyHash);
     if (!row || !ok) fail(401, 'Неверный email или пароль');
-    const latest = q('SELECT * FROM users WHERE id = ?').get(row.id);
+    const latest = await q('SELECT * FROM users WHERE id = ?').get(row.id);
     if (latest.blocked) fail(403, 'Аккаунт заблокирован');
     if (latest.password_hash !== row.password_hash) fail(401, 'Пароль изменился. Войдите снова.');
-    startSession(res, row.id);
-    return { user: publicUser(row) };
+    await account.check(row.id,body.code);
+    await startSession(res, row.id,true);
+    return { user: await publicUser(row) };
   });
 
-  route('POST', '/api/auth/logout', ({ req, res }) => {
+  route('POST', '/api/auth/logout', async ({ req, res }) => {
     const token = sessionToken(req);
-    if (token) q('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash(token));
+    if (token) await q('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash(token));
     res.setHeader('Set-Cookie', sessionCookie('', 0));
     return { ok: true };
   });
 
-  route('GET', '/api/listings', ({ query, user }) => {
+  route('GET', '/api/listings', async ({ query, user }) => {
     let correction = null;
     const original = listingFilters(query);
-    if (query.get('q') && query.get('exact') !== '1' && !q(`SELECT 1 FROM listings l WHERE l.status='active' AND l.moderation='approved' AND l.expires_at>? AND EXISTS(SELECT 1 FROM users u WHERE u.id=l.user_id AND u.blocked=0) ${original.where.length?'AND '+original.where.join(' AND '):''} LIMIT 1`).get(Date.now(),...original.args)) {
-      correction=market.suggest(query).correction;
+    if (query.get('q') && query.get('exact') !== '1' && !await q(`SELECT 1 FROM listings l WHERE l.status='active' AND l.moderation='approved' AND l.expires_at>? AND EXISTS(SELECT 1 FROM users u WHERE u.id=l.user_id AND u.blocked=0) ${original.where.length?'AND '+original.where.join(' AND '):''} LIMIT 1`).get(Date.now(),...original.args)) {
+      correction=(await market.suggest(query)).correction;
       if(correction) {query=new URLSearchParams(query);query.set('q',correction);}
     }
     const filters = listingFilters(query);
@@ -284,77 +313,183 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
     const args = [...filters.args, Date.now()];
 
     const clause = where.join(' AND ');
-    const total = q(`SELECT COUNT(*) AS n FROM listings l WHERE ${clause}`).get(...args).n;
+    const total = (await q(`SELECT COUNT(*) AS n FROM listings l WHERE ${clause}`).get(...args)).n;
     const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
     const page = Math.min(Math.max(1, toInt(query.get('page')) ?? 1), pages);
-    const order = Object.hasOwn(SORTS, query.get('sort')) ? SORTS[query.get('sort')] : SORTS.new;
-    const rows = q(`${SELECT_LISTING} WHERE ${clause} ORDER BY ${order} LIMIT ? OFFSET ?`)
+    const sort=query.get('sort');
+    const order=Object.hasOwn(SORTS,sort) && sort!=='new'?SORTS[sort]:biz.order(query)+SORTS.new;
+    const rows = await q(`${SELECT_LISTING} WHERE ${clause} ORDER BY ${order} LIMIT ? OFFSET ?`)
       .all(user?.id ?? 0, ...args, PAGE_SIZE, (page - 1) * PAGE_SIZE);
-    return { items: rows.map(serialize), total, page, pages, correction };
+    const banner=page===1?await q(`SELECT l.id,l.title,l.city,l.photos FROM listings l JOIN placements p ON p.item=l.id
+      WHERE ${clause} AND p.kind='banner' AND p.until>? ORDER BY p.started DESC LIMIT 1`).get(...args,Date.now()):null;
+    return { items: await Promise.all(rows.map(serialize)), total, page, pages, correction, banner:banner?{...banner,photo:JSON.parse(banner.photos)[0]}:null };
   });
 
-  route('GET', '/api/me/listings', (ctx) => {
-    const user = requireUser(ctx);
-    const rows = q(`${SELECT_LISTING} WHERE l.user_id = ? AND l.status != 'deleted' ORDER BY l.created_at DESC`)
-      .all(user.id, user.id);
-    return { items: rows.map(serialize) };
-  });
-
-  route('GET', '/api/listings/:id', ({ params, user, req }) => {
-    const row = getListing(params.id, user);
-    if (row.user_id !== user?.id) {
-      if (operations.recordView(row.id, user ? `user:${user.id}` : `ip:${clientIp(req)}`)) row.views += 1;
+  route('GET', '/api/selection', async ({query, user}) => {
+    const visible = `l.status='active' AND l.moderation='approved' AND l.expires_at>?
+      AND EXISTS(SELECT 1 FROM users u WHERE u.id=l.user_id AND u.blocked=0)`;
+    const select = async (condition, args, order = 'l.created_at DESC') =>
+      await Promise.all((await q(`${SELECT_LISTING} WHERE ${visible} AND ${condition} ORDER BY ${order} LIMIT 24`)
+        .all(user?.id ?? 0, Date.now(), ...args)).map(serialize));
+    const mode = query.get('mode');
+    if (mode === 'popular') {
+      return {items: await select('l.city=?', [query.get('city') || ''], 'l.views DESC, l.id DESC')};
     }
-    return { listing: serialize(row), seller: sellerSummary(row.user_id) };
+    if (!['compare','history','picks'].includes(mode)) fail(400, 'Неизвестная подборка');
+    const ids = [...new Set((query.get('ids') || '').split(',').map(Number)
+      .filter(n => Number.isSafeInteger(n) && n > 0))].slice(0, mode === 'compare' ? 4 : 24);
+    if (!ids.length) return {items: []};
+    const slots = ids.map(() => '?').join(',');
+    const recent = (await select(`l.id IN (${slots})`, ids)).sort((a,b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+    if (mode !== 'picks' || !recent.length) return {items: recent};
+    const categories = [...new Set(recent.map(l => l.category))].slice(0,3);
+    const items = await select(`l.id NOT IN (${slots}) AND l.category IN (${categories.map(() => '?').join(',')})`,
+      [...ids,...categories], 'l.views DESC, l.created_at DESC');
+    return {items};
   });
 
-  route('POST', '/api/listings', (ctx) => {
+  route('GET','/api/me/stores',async ctx=>({
+    names:(await q(`SELECT DISTINCT json_extract(attributes,'$.store') AS name FROM listings
+      WHERE user_id=? AND status!='deleted' AND json_extract(attributes,'$.store') IS NOT NULL
+      ORDER BY name`).all(requireUser(ctx).id)).map(row=>row.name)
+  }));
+
+  route('GET', '/api/me/listings', async (ctx) => {
     const user = requireUser(ctx);
-    limit(`listing:${user.id}`, 30, 3600_000);
-    const v = validateListing(ctx.body, user);
+    const rows = await q(`${SELECT_LISTING} WHERE l.user_id = ? AND l.status != 'deleted' ORDER BY l.created_at DESC`)
+      .all(user.id, user.id);
+    return { items: await Promise.all(rows.map(serialize)) };
+  });
+
+  route('GET', '/api/listings/:id/qr', async ({ params }) => {
+    const listing = await getListing(params.id, null);
+    if (listing.status !== 'active' || listing.expires_at <= Date.now()) fail(404, 'Объявление недоступно');
+    const url = new URL('/#/listing/' + listing.id, baseUrl).href;
+    return {url, image:await QRCode.toDataURL(url, {width:264,margin:4})};
+  });
+
+  route('GET', '/api/listings/:id', async ({ params, user, req }) => {
+    const row = await getListing(params.id, user);
+    if (row.status !== 'scheduled' && row.user_id !== user?.id) {
+      if (await operations.recordView(row.id, user ? `user:${user.id}` : `ip:${clientIp(req)}`)) row.views += 1;
+    }
+    const prices = await q('SELECT price, recorded_at AS time FROM price_history WHERE listing_id=? ORDER BY id DESC LIMIT 30').all(row.id);
+    const listing = await serialize(row);
+    return {listing, seller:await sellerSummary(row.user_id), prices,
+      unavailable:listing.attributes.kind==='rental' ? await social.availability(row.id) : []};
+  });
+
+  function listingSearchText(v) {
+    return searchText(v.title, [v.description,v.attributes.bundle,v.attributes.exchange].filter(Boolean).join(' '));
+  }
+
+  function publicationTime(value) {
+    if (value == null) return null;
+    if (!Number.isSafeInteger(value) || value <= Date.now() || value > 8640000000000000 - listingDays * 86400000) {
+      fail(400, 'Укажите дату публикации в будущем');
+    }
+    return value;
+  }
+
+  async function createListing(user, body) {
+    const v = await validateListing(body, user);
     const now = Date.now();
-    const { lastInsertRowid } = q(`INSERT INTO listings
-      (user_id, title, description, price, category, city, condition, photos, search_text, created_at, updated_at, attributes, moderation, district, latitude, longitude, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    const at = publicationTime(body.publishAt);
+    const start = at ?? now;
+    const { lastInsertRowid } = await q(`INSERT INTO listings
+      (user_id, title, description, price, category, city, condition, photos, search_text, created_at, updated_at, attributes, moderation, district, latitude, longitude, expires_at, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       user.id, v.title, v.description, v.price, v.category, v.city, v.condition,
-      JSON.stringify(v.photos), searchText(v.title, v.description), now, now, JSON.stringify(v.attributes), moderationRequired ? 'pending' : 'approved', v.district, v.latitude, v.longitude, now + listingDays * 86400000,
+      JSON.stringify(v.photos), listingSearchText(v), start, now, JSON.stringify(v.attributes), moderationRequired ? 'pending' : 'approved', v.district, v.latitude, v.longitude, start + listingDays * 86400000, at ? 'scheduled' : 'active',
     );
-    notifyListing(Number(lastInsertRowid));
-    return { listing: serialize(getListing(Number(lastInsertRowid), user)) };
+    const id = Number(lastInsertRowid);
+    await helper.review(v,id,user.id);
+    if (!at) await notifyListing(id);
+    return await serialize(await getListing(id,user));
+  }
+
+  route('POST', '/api/listings', async ctx => {
+    const user = requireUser(ctx);
+    await limit(`listing:${user.id}`, 30, 3600_000);
+    return {listing: await market.transaction(async () => await createListing(user, ctx.body))};
   }, { status: 201 });
 
-  route('PATCH', '/api/listings/:id', (ctx) => {
+  route('POST', '/api/listings/import', async ctx => {
     const user = requireUser(ctx);
-    const row = getOwnListing(ctx.params.id, user);
-    const v = validateListing({ ...serialize(row), ...ctx.body }, user);
-    const status = ctx.body.status ?? row.status;
-    if (!['active', 'sold', 'archived', 'reserved'].includes(status) || (status==='reserved' && row.status!=='reserved')) fail(400, 'Некорректный статус');
+    const items = ctx.body.items;
+    if (!Array.isArray(items) || !items.length || items.length > 30) fail(400,'Импортируйте от 1 до 30 строк');
+    await limit(`import:${user.id}`, 30, 3600_000);
+    const ids = await market.transaction(async () => {
+      const result=[];
+      for(const [index,body] of items.entries()) {
+      await limit(`listing:${user.id}`,30,3600_000);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400,`Строка ${index+2}: некорректное объявление`);
+      try { result.push((await createListing(user,body)).id); }
+      catch (error) {
+        if (error instanceof HttpError) fail(error.status,`Строка ${index+2}: ${error.message}`);
+        throw error;
+      }
+      }
+      return result;
+    });
+    return {ids};
+  }, {status:201});
+
+  route('PATCH', '/api/listings/:id', async (ctx) => {
+    const user = requireUser(ctx);
+    const row = await getOwnListing(ctx.params.id, user);
+    const v = await validateListing({ ...await serialize(row), ...ctx.body }, user);
+    if (v.attributes.kind !== JSON.parse(row.attributes).kind) fail(409,'Тип опубликованного объявления нельзя изменить');
+    const scheduled = row.status === 'scheduled';
+    if (!scheduled && ctx.body.publishAt != null) fail(400,'Запланировать можно только новое объявление');
+    if (scheduled && ctx.body.status && ctx.body.status !== 'active') fail(400,'Измените время или удалите объявление');
+    const at = scheduled && ctx.body.status !== 'active'
+      ? (Object.hasOwn(ctx.body,'publishAt') ? publicationTime(ctx.body.publishAt) : row.created_at)
+      : null;
+    const status = scheduled ? (at ? 'scheduled' : 'active') : ctx.body.status ?? row.status;
+    if ((!scheduled && !['active', 'sold', 'archived', 'reserved'].includes(status)) || (status==='reserved' && row.status!=='reserved')) fail(400, 'Некорректный статус');
     const contentChanged = ['title','description','price','category','city','condition','photos','attributes','district','latitude','longitude'].some(key => Object.hasOwn(ctx.body, key));
-    const liveDeal=q("SELECT 1 FROM deals WHERE listing_id=? AND status IN ('reserved','completed')").get(row.id);
+    if (status==='sold' && v.attributes.kind) fail(409,'Для этого типа объявления доступно снятие с публикации');
+    if ((await social.availability(row.id)).length && contentChanged) fail(409,'Дождитесь завершения аренды или отмените бронь');
+    const liveDeal=await q("SELECT 1 FROM deals WHERE listing_id=? AND status IN ('reserved','completed')").get(row.id);
     if (liveDeal && (status!==row.status || contentChanged)) fail(409,'Сначала отмените бронь в переписке; завершённую сделку нельзя изменить');
     const republishing = status === 'active' && row.status !== 'active';
-    const moderation = moderationRequired && (contentChanged || republishing) ? 'pending' : row.moderation;
-    q(`UPDATE listings SET title = ?, description = ?, price = ?, category = ?, city = ?, condition = ?,
+    const moderation = moderationRequired && (contentChanged || (republishing && !scheduled)) ? 'pending' : row.moderation;
+    await q(`UPDATE listings SET title = ?, description = ?, price = ?, category = ?, city = ?, condition = ?,
        photos = ?, search_text = ?, status = ?, updated_at = ?, attributes = ?, moderation = ?, moderation_note = ?, created_at = ?, district = ?, latitude = ?, longitude = ?, expires_at = ? WHERE id = ?`).run(
       v.title, v.description, v.price, v.category, v.city, v.condition, JSON.stringify(v.photos),
-      searchText(v.title, v.description), status, Date.now(), JSON.stringify(v.attributes), moderation, moderation === 'pending' ? '' : row.moderation_note, republishing ? Date.now() : row.created_at, v.district, v.latitude, v.longitude, republishing ? Date.now() + listingDays * 86400000 : row.expires_at, row.id,
+      listingSearchText(v), status, Date.now(), JSON.stringify(v.attributes), moderation, moderation === 'pending' ? '' : row.moderation_note, at ?? (republishing ? Date.now() : row.created_at), v.district, v.latitude, v.longitude, scheduled || republishing ? (at ?? Date.now()) + listingDays * 86400000 : row.expires_at, row.id,
     );
-    notifyListing(row.id);
-    return { listing: serialize(getListing(row.id, user)) };
+    if(contentChanged) await helper.review(v,row.id,user.id);
+    await notifyListing(row.id);
+    return { listing: await serialize(await getListing(row.id, user)) };
   });
 
   // Soft delete: existing chats about the listing stay readable.
-  route('DELETE', '/api/listings/:id', (ctx) => {
-    const row = getOwnListing(ctx.params.id, requireUser(ctx));
-    if(q("SELECT 1 FROM deals WHERE listing_id=? AND status='reserved'").get(row.id)) fail(409,'Сначала отмените бронь в переписке');
-    q("UPDATE listings SET status = 'deleted', updated_at = ? WHERE id = ?").run(Date.now(), row.id);
-    q('DELETE FROM favorites WHERE listing_id = ?').run(row.id);
+  route('DELETE', '/api/listings/:id', async (ctx) => {
+    const row = await getOwnListing(ctx.params.id, requireUser(ctx));
+    if((await social.availability(row.id)).length) fail(409,'Сначала отмените действующие брони аренды');
+    if(await q("SELECT 1 FROM deals WHERE listing_id=? AND status='reserved'").get(row.id)) fail(409,'Сначала отмените бронь в переписке');
+    await q("UPDATE listings SET status = 'deleted', updated_at = ? WHERE id = ?").run(Date.now(), row.id);
+    await q('DELETE FROM favorites WHERE listing_id = ?').run(row.id);
     return { ok: true };
   });
 
   route('POST', '/api/uploads', async (ctx) => {
     const user = requireUser(ctx);
-    limit(`upload:${user.id}`, 100, 3600_000);
+    await limit(`upload:${user.id}`, 100, 3600_000);
+    const clip=ctx.query.get('clip');
+    if(clip) {
+      const chat=ctx.query.get('scope')==='chat';
+      if(clip!=='video' && !(chat && clip==='audio')) fail(400,'Недопустимый тип записи');
+      await limit('clip:'+user.id,20,3600000);
+      const bytes=await readBody(ctx.req,20*1024*1024);
+      const {data,ext}=await encodeClip(bytes,clip==='video',fail);
+      const name=crypto.randomBytes(16).toString('hex')+'.'+ext;
+      await fs.promises.writeFile(path.join(uploadsDir,name),data);
+      await q('INSERT INTO uploads (filename,user_id,created_at,private) VALUES (?,?,?,?)').run(name,user.id,Date.now(),Number(chat));
+      return {url:'/uploads/'+name};
+    }
     const data = await readBody(ctx.req, MAX_UPLOAD);
     if (!detectImage(data)) fail(415, 'Поддерживаются только JPEG, PNG и WebP');
     let normalized;
@@ -364,55 +499,55 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
     } catch { fail(415, 'Фотография повреждена или превышает 40 мегапикселей'); }
     const filename = `${crypto.randomBytes(16).toString('hex')}.webp`;
     await fs.promises.writeFile(path.join(uploadsDir, filename), normalized);
-    q('INSERT INTO uploads (filename, user_id, created_at, private) VALUES (?, ?, ?, ?)').run(filename, user.id, Date.now(), ctx.query.get('scope') === 'chat' ? 1 : 0);
+    await q('INSERT INTO uploads (filename, user_id, created_at, private) VALUES (?, ?, ?, ?)').run(filename, user.id, Date.now(), ctx.query.get('scope') === 'chat' ? 1 : 0);
     return { url: `/uploads/${filename}` };
   }, { status: 201, rawBody: true });
 
-  route('GET', '/api/favorites', (ctx) => {
+  route('GET', '/api/favorites', async (ctx) => {
     const user = requireUser(ctx);
-    const rows = q(`${SELECT_LISTING} JOIN favorites fav ON fav.listing_id = l.id AND fav.user_id = ?
-      WHERE l.status != 'deleted' AND l.moderation = 'approved' AND EXISTS (SELECT 1 FROM users u WHERE u.id = l.user_id AND u.blocked = 0) ORDER BY fav.created_at DESC`).all(user.id, user.id);
-    return { items: rows.map(serialize) };
+    const rows = await q(`${SELECT_LISTING} JOIN favorites fav ON fav.listing_id = l.id AND fav.user_id = ?
+      WHERE l.status NOT IN ('deleted','scheduled') AND l.moderation = 'approved' AND EXISTS (SELECT 1 FROM users u WHERE u.id = l.user_id AND u.blocked = 0) ORDER BY fav.created_at DESC`).all(user.id, user.id);
+    return { items: await Promise.all(rows.map(serialize)) };
   });
-  route('PUT', '/api/favorites/:id', (ctx) => {
+  route('PUT', '/api/favorites/:id', async (ctx) => {
     const user = requireUser(ctx);
-    const row = getListing(ctx.params.id, user);
-    if (q('INSERT OR IGNORE INTO favorites (user_id, listing_id, created_at) VALUES (?, ?, ?)').run(user.id, row.id, Date.now()).changes) operations.recordFavorite(row.id);
+    const row = await getListing(ctx.params.id, user);
+    if ((await q('INSERT INTO favorites (user_id, listing_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING').run(user.id, row.id, Date.now())).changes) await operations.recordFavorite(row.id,user.id);
     return { ok: true };
   });
-  route('DELETE', '/api/favorites/:id', (ctx) => {
-    q('DELETE FROM favorites WHERE user_id = ? AND listing_id = ?').run(requireUser(ctx).id, ctx.params.id);
+  route('DELETE', '/api/favorites/:id', async (ctx) => {
+    await q('DELETE FROM favorites WHERE user_id = ? AND listing_id = ?').run(requireUser(ctx).id, ctx.params.id);
     return { ok: true };
   });
 
   // --- chat ---
-  route('POST', '/api/listings/:id/messages', (ctx) => {
+  route('POST', '/api/listings/:id/messages', async (ctx) => {
     const user = requireUser(ctx);
-    const row = getListing(ctx.params.id, user);
-    if (operations.isBlocked(user.id, row.user_id)) fail(403, 'Переписка недоступна');
+    const row = await getListing(ctx.params.id, user);
+    if (await operations.isBlocked(user.id, row.user_id)) fail(403, 'Переписка недоступна');
     if (row.user_id === user.id) fail(400, 'Нельзя написать самому себе');
-    let conv = q('SELECT id FROM conversations WHERE listing_id = ? AND buyer_id = ?').get(row.id, user.id);
+    let conv = await q('SELECT id FROM conversations WHERE listing_id = ? AND buyer_id = ?').get(row.id, user.id);
     if (!conv) {
       if (row.status !== 'active' || row.expires_at <= Date.now()) fail(400, 'Объявление уже неактивно');
-      const { lastInsertRowid } = q('INSERT INTO conversations (listing_id, buyer_id, seller_id, updated_at) VALUES (?, ?, ?, ?)')
+      await q('INSERT INTO conversations (listing_id, buyer_id, seller_id, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (listing_id,buyer_id) DO NOTHING')
         .run(row.id, user.id, row.user_id, Date.now());
-      conv = { id: Number(lastInsertRowid) };
+      conv = await q('SELECT id FROM conversations WHERE listing_id = ? AND buyer_id = ?').get(row.id, user.id);
     }
     try {
-      addMessage(conv.id, user.id, ctx.body.text, ctx.body.attachments || []);
+      await addMessage(conv.id, user.id, ctx.body.text, ctx.body.attachments || []);
     } catch (err) {
       // Do not leave an empty chat behind if the first message was rejected.
-      q('DELETE FROM conversations WHERE id = ? AND NOT EXISTS (SELECT 1 FROM messages WHERE conversation_id = ?)').run(conv.id, conv.id);
+      await q('DELETE FROM conversations WHERE id = ? AND NOT EXISTS (SELECT 1 FROM messages WHERE conversation_id = ?)').run(conv.id, conv.id);
       throw err;
     }
     return { conversationId: conv.id };
   }, { status: 201 });
 
-  route('GET', '/api/conversations', (ctx) => {
+  route('GET', '/api/conversations', async (ctx) => {
     const user = requireUser(ctx);
-    const rows = q(`SELECT c.*, l.title, l.price, l.photos, l.status, l.category,
+    const rows = await q(`SELECT c.*, l.title, l.price, l.photos, l.status, l.category,
         other.id AS other_id, other.name AS other_name,
-        (SELECT text FROM messages WHERE conversation_id = c.id ORDER BY id DESC LIMIT 1) AS last_text,
+        (SELECT COALESCE(NULLIF(text,''),'Вложение') FROM messages WHERE conversation_id = c.id ORDER BY id DESC LIMIT 1) AS last_text,
         (SELECT COUNT(*) FROM messages WHERE conversation_id = c.id AND sender_id != ? AND read_at IS NULL) AS unread
       FROM conversations c
       JOIN listings l ON l.id = c.listing_id
@@ -428,59 +563,79 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
     };
   });
 
-  function getConversation(id, user) {
-    const conv = q('SELECT * FROM conversations WHERE id = ?').get(id);
+  async function getConversation(id, user) {
+    const conv = await q('SELECT * FROM conversations WHERE id = ?').get(id);
     if (!conv || (conv.buyer_id !== user.id && conv.seller_id !== user.id)) fail(404, 'Диалог не найден');
     return conv;
   }
 
-  route('GET', '/api/conversations/:id', (ctx) => {
+  route('GET', '/api/conversations/:id', async (ctx) => {
     const user = requireUser(ctx);
-    const conv = getConversation(ctx.params.id, user);
+    const conv = await getConversation(ctx.params.id, user);
     const before = toInt(ctx.query.get('before')) || Number.MAX_SAFE_INTEGER;
-    const messages = q(`SELECT * FROM (SELECT id, sender_id, text, attachments, created_at, read_at FROM messages
+    const messages = await q(`SELECT * FROM (SELECT id, sender_id, text, attachments, created_at, read_at FROM messages
       WHERE conversation_id = ? AND id < ? ORDER BY id DESC LIMIT 50) ORDER BY id`).all(conv.id, before);
     // Read receipts are explicit: polling a background tab must not read messages.
-    const nextBefore = messages.length && q('SELECT 1 FROM messages WHERE conversation_id = ? AND id < ?').get(conv.id, messages[0].id) ? messages[0].id : null;
-    const listing = q('SELECT id, title, price, status, category, photos FROM listings WHERE id = ?').get(conv.listing_id);
+    const nextBefore = messages.length && await q('SELECT 1 FROM messages WHERE conversation_id = ? AND id < ?').get(conv.id, messages[0].id) ? messages[0].id : null;
+    const listing = await q('SELECT id, title, price, status, category, photos, attributes FROM listings WHERE id = ?').get(conv.listing_id);
+    listing.kind=JSON.parse(listing.attributes).kind || 'sale';
+    delete listing.attributes;
     const otherId = conv.buyer_id === user.id ? conv.seller_id : conv.buyer_id;
+    const {quotes,...activity}=await social.details(conv,user,otherId,messages);
     return {
-      id: conv.id, nextBefore, blocked: operations.isBlocked(conv.buyer_id, conv.seller_id), blockedByMe: Boolean(q('SELECT 1 FROM user_blocks WHERE user_id=? AND blocked_id=?').get(user.id, otherId)),
+      id: conv.id, nextBefore, isOwner:conv.seller_id===user.id, ...activity,
+      unavailable:listing.kind==='rental' ? await social.availability(listing.id) : [],
+      blockedByMe: Boolean(await q('SELECT 1 FROM user_blocks WHERE user_id=? AND blocked_id=?').get(user.id, otherId)),
       listing: { ...listing, photos: JSON.parse(listing.photos) },
-      other: { id: otherId, name: q('SELECT name FROM users WHERE id = ?').get(otherId).name },
-      messages: messages.map((m) => ({ id: m.id, senderId: m.sender_id, text: m.text, attachments: JSON.parse(m.attachments), readAt: m.read_at, createdAt: m.created_at, mine: m.sender_id === user.id })),
+      other: { id: otherId, name: (await q('SELECT name FROM users WHERE id = ?').get(otherId)).name },
+      messages: messages.map((m) => ({ id: m.id, reply:quotes.get(m.id), senderId: m.sender_id, text: m.text, attachments: JSON.parse(m.attachments), readAt: m.read_at, createdAt: m.created_at, mine: m.sender_id === user.id })),
     };
   });
 
-  route('POST', '/api/conversations/:id/read', ctx => {
-    const user = requireUser(ctx), conv = getConversation(ctx.params.id, user);
+  route('POST', '/api/conversations/:id/read', async ctx => {
+    const user = requireUser(ctx), conv = await getConversation(ctx.params.id, user);
     for (const id of Array.isArray(ctx.body.ids) ? ctx.body.ids.slice(0, 200) : []) {
-      if (Number.isSafeInteger(id)) q('UPDATE messages SET read_at = ? WHERE id = ? AND conversation_id = ? AND sender_id != ? AND read_at IS NULL').run(Date.now(), id, conv.id, user.id);
+      if (Number.isSafeInteger(id)) await q('UPDATE messages SET read_at = ? WHERE id = ? AND conversation_id = ? AND sender_id != ? AND read_at IS NULL').run(Date.now(), id, conv.id, user.id);
     }
-    if (!q('SELECT 1 FROM messages WHERE conversation_id=? AND sender_id!=? AND read_at IS NULL').get(conv.id,user.id)) {
-      q("UPDATE notifications SET read_at=? WHERE user_id=? AND conversation_id=? AND kind='message'").run(Date.now(),user.id,conv.id);
+    if (!await q('SELECT 1 FROM messages WHERE conversation_id=? AND sender_id!=? AND read_at IS NULL').get(conv.id,user.id)) {
+      await q("UPDATE notifications SET read_at=? WHERE user_id=? AND conversation_id=? AND kind='message'").run(Date.now(),user.id,conv.id);
     }
     return { ok: true };
   });
 
-  route('POST', '/api/conversations/:id/messages', (ctx) => {
+  route('POST', '/api/conversations/:id/messages', async (ctx) => {
     const user = requireUser(ctx);
-    const conv = getConversation(ctx.params.id, user);
-    addMessage(conv.id, user.id, ctx.body.text, ctx.body.attachments || []);
-    return { ok: true };
+    const conv = await getConversation(ctx.params.id, user);
+    const {replyTo}=ctx.body;
+    if (replyTo!=null) await social.checkMessage(replyTo,conv.id);
+    return await market.transaction(async ()=>{
+      const id=await addMessage(conv.id,user.id,ctx.body.text,ctx.body.attachments || []);
+      if(replyTo!=null) await q('INSERT INTO message_quotes VALUES (?,?)').run(id,replyTo);
+      return {ok:true,id};
+    });
   }, { status: 201 });
 
   // --- profiles and reviews ---
-  route('GET', '/api/users/:id', ({ params, user }) => {
-    if (!q('SELECT 1 AS ok FROM users WHERE id = ?').get(params.id)) fail(404, 'Пользователь не найден');
-    const reviews = q(`SELECT r.id, r.rating, r.text, r.created_at, r.reply, r.deal_id, u.id AS author_id, u.name AS author_name
+  route('GET', '/api/storefront', async ({query}) => {
+    const shop = await q('SELECT user_id AS id FROM storefronts WHERE handle=?').get(query.get('handle') || '');
+    if (!shop) fail(404, 'Витрина не найдена');
+    return shop;
+  });
+  route('GET', '/api/users/:id', async ({ params, user }) => {
+    if (!await q('SELECT 1 AS ok FROM users WHERE id = ?').get(params.id)) fail(404, 'Пользователь не найден');
+    const reviews = await q(`SELECT r.id, r.rating, r.text, r.created_at, r.reply, r.deal_id, u.id AS author_id, u.name AS author_name
       FROM reviews r JOIN users u ON u.id = r.author_id
       WHERE r.seller_id = ? AND r.hidden=0 ORDER BY r.created_at DESC LIMIT 50`).all(params.id);
     return {
-      user: sellerSummary(params.id),
-      canReview: Boolean(user) && market.eligible(user.id,params.id).length>0,
-      deals: user ? market.eligible(user.id,params.id) : [],
-      following: Boolean(user && q('SELECT 1 FROM seller_follows WHERE user_id=? AND seller_id=?').get(user.id,params.id)),
+      user: await sellerSummary(params.id),
+      stores:await q(`SELECT json_extract(attributes,'$.store') AS name,COUNT(*) AS total FROM listings
+        WHERE user_id=? AND status='active' AND moderation='approved' AND expires_at>?
+        AND json_extract(attributes,'$.store') IS NOT NULL
+        AND EXISTS (SELECT 1 FROM users WHERE id=listings.user_id AND blocked=0)
+        GROUP BY name ORDER BY name`).all(params.id,Date.now()),
+      canReview: Boolean(user) && (await market.eligible(user.id,params.id)).length>0,
+      deals: user ? await market.eligible(user.id,params.id) : [],
+      following: Boolean(user && await q('SELECT 1 FROM seller_follows WHERE user_id=? AND seller_id=?').get(user.id,params.id)),
       reviews: reviews.map((r) => ({
         id: r.id, rating: r.rating, text: r.text, createdAt: r.created_at, reply:r.reply, dealId:r.deal_id,
         author: { id: r.author_id, name: r.author_name },
@@ -488,12 +643,12 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
     };
   });
 
-  route('POST', '/api/users/:id/reviews', (ctx) => {
+  route('POST', '/api/users/:id/reviews', async (ctx) => {
     const user = requireUser(ctx);
     const sellerId = Number(ctx.params.id);
-    if (!q('SELECT 1 AS ok FROM users WHERE id = ?').get(sellerId)) fail(404, 'Пользователь не найден');
+    if (!await q('SELECT 1 AS ok FROM users WHERE id = ?').get(sellerId)) fail(404, 'Пользователь не найден');
     if (sellerId === user.id) fail(400, 'Нельзя оставить отзыв самому себе');
-    const eligible=market.eligible(user.id,sellerId);
+    const eligible=await market.eligible(user.id,sellerId);
     if(!eligible.length) fail(403,'Отзыв доступен после подтверждения сделки обеими сторонами');
     const dealId=Number(ctx.body.dealId)||eligible[0].id;
     if(!eligible.some(d=>d.id===dealId))fail(403,'Сделка не подтверждена');
@@ -501,18 +656,30 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
     const text = str(ctx.body.text);
     if (rating === null || rating < 1 || rating > 5) fail(400, 'Оценка: от 1 до 5');
     if (text.length > 1000) fail(400, 'Отзыв: не длиннее 1000 символов');
-    q(`INSERT INTO reviews (seller_id, author_id, rating, text, created_at, deal_id) VALUES (?, ?, ?, ?, ?, ?)
+    await q(`INSERT INTO reviews (seller_id, author_id, rating, text, created_at, deal_id) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (seller_id, author_id) DO UPDATE SET rating = excluded.rating, text = excluded.text, created_at = excluded.created_at, deal_id=excluded.deal_id, reply=''`)
       .run(sellerId, user.id, rating, text, Date.now(), dealId);
     return { ok: true };
   }, { status: 201 });
 
-  const operations = installOperations({ route, q, db, fail, requireUser, getOwnListing, sendMail, baseUrl, dataDir, backupDir, listingDays, limit });
-  const market = installMarket({route,q,db,fail,requireUser,getListing,getOwnListing,getConversation,addMessage,operations,serialize,limit,listingDays});
-  const notifyListing = id => {notifyMatches(q,id);market.published(id);};
+  async function publishDue(now) {
+    const due = await q(`SELECT l.id FROM listings l JOIN users u ON u.id=l.user_id
+      WHERE l.status='scheduled' AND l.moderation='approved' AND u.blocked=0 AND l.created_at<=?
+      ORDER BY l.created_at,l.id`).all(now);
+    for (const {id} of due) await market.transaction(async () => {
+      const result = await q(`UPDATE listings SET status='active',created_at=?,updated_at=?,expires_at=?
+        WHERE id=? AND status='scheduled'`).run(now,now,now+listingDays*86400000,id);
+      if (result.changes) await notifyListing(id);
+    });
+  }
+  const operations = installOperations({ publishDue, route, q, db, fail, requireUser, getOwnListing, sendMail, baseUrl, dataDir, backupDir, listingDays, limit });
+  const market = installMarket({service:async id=>await biz.detail(id),route,q,db,fail,requireUser,getListing,getOwnListing,getConversation,addMessage,operations,serialize,limit,listingDays});
+  const biz=business({...shared,getOwnListing,getConversation,market});
+  const social=installSocial({db,q,route,fail,requireUser,getConversation,operations,market,addMessage,limit});
+  const notifyListing = async id => {await market.published(id);await notifyMatches(q,id);await biz.reward((await q('SELECT user_id FROM listings WHERE id=?').get(id)).user_id);};
   market.setPublisher(notifyListing);
-  const features = installFeatures({ route, q, db, fail, requireUser, publicUser, hashPassword, verifyPassword,
-    startSession, limit, clientIp, sendMail, baseUrl, validatePhotos, serialize, getOwnListing, notifyListing, listingDays, market });
+  const features = installFeatures({ reward:biz.reward, route, q, db, fail, requireUser, publicUser, hashPassword, verifyPassword,
+    startSession, limit, clientIp, sendMail, baseUrl, validatePhotos, validateVideo, serialize, getOwnListing, notifyListing, listingDays, market });
 
   // --- http plumbing ---
   function sendJson(res, status, data) {
@@ -542,8 +709,8 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
       }
     }
     const params = Object.fromEntries(Object.entries(found.m.groups || {}).map(([k, v]) => [k, Number(v)]));
-    if (abuseProtection) await abuse.guard({ req, body, user: currentUser(req), ip: clientIp(req) });
-    const data = await found.r.handler({ req, res, url, query: url.searchParams, params, body, user: currentUser(req), catalogCities: CITIES });
+    if (abuseProtection) await abuse.guard({ req, body, user: await currentUser(req), ip: clientIp(req) });
+    const data = await found.r.handler({ req, res, url, query: url.searchParams, params, body, user: await currentUser(req), catalogCities: CITIES });
     sendJson(res, found.r.options.status || 200, data);
   }
 
@@ -563,16 +730,20 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
     });
   }
 
-  function handleStatic(req, res, url) {
+  async function handleStatic(req, res, url) {
     if (!['GET', 'HEAD'].includes(req.method)) fail(405, 'Метод не поддерживается');
+    if(await channel.seo(req,res,url)) return;
+    if (url.pathname === '/vendor/exceljs.min.js') {
+      return sendFile(req,res,path.join(PUBLIC_DIR,'../node_modules/exceljs/dist/exceljs.min.js'),'no-cache');
+    }
     if (url.pathname.startsWith('/uploads/')) {
       const name = url.pathname.slice(9);
-      if (!UPLOAD_NAME.test(name)) fail(404, 'Не найдено');
-      const upload = q('SELECT * FROM uploads WHERE filename = ?').get(name);
+      if (!UPLOAD_NAME.test(name) && !CLIP_NAME.test(name)) fail(404, 'Не найдено');
+      const upload = await q('SELECT * FROM uploads WHERE filename = ?').get(name);
       if (!upload) fail(404, 'Файл не найден');
       if (upload.private) {
-        const user = currentUser(req);
-        if (!user || (upload.user_id !== user.id && !q(`SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
+        const user = await currentUser(req);
+        if (!user || (upload.user_id !== user.id && !await q(`SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
           WHERE (c.buyer_id = ? OR c.seller_id = ?) AND EXISTS (SELECT 1 FROM json_each(m.attachments) WHERE value = ?)`).get(user.id, user.id, '/uploads/' + name))) fail(404, 'Файл не найден');
       }
       return sendFile(req, res, path.join(uploadsDir, name), upload.private ? 'private, no-store' : 'public, max-age=31536000, immutable');
@@ -591,13 +762,14 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
     try {
       const url = new URL(req.url, 'http://localhost');
       if (url.pathname.startsWith('/api/')) await handleApi(req, res, url);
-      else handleStatic(req, res, url);
+      else await handleStatic(req, res, url);
     } catch (err) {
       if (res.headersSent) { res.destroy(); return; }
       if (err.code === 'CAPTCHA_REQUIRED') return sendJson(res, 428, { error: err.message, code: err.code, siteKey: err.siteKey });
+      if (err.code==='23505') return sendJson(res,409,{error:'Запись уже существует. Обновите страницу.'});
       if (err instanceof HttpError) return sendJson(res, err.status, { error: err.message });
       if (err instanceof URIError || err.code === 'ERR_INVALID_URL') return sendJson(res, 400, { error: 'Некорректный адрес' });
-      const requestId = operations.recordError(req, err);
+      const requestId = await operations.recordError(req, err);
       sendJson(res, 500, { error: 'Ошибка сервера', requestId });
     }
   });
@@ -605,9 +777,9 @@ export function createApp({ dataDir, cookieSecure = false, trustProxy = false, m
   return {
     server,
     db,
-    maintenance: operations.run,
+    maintenance: async (...args)=>{const result=await operations.run(...args);await channel.deliver();return result;},
     close: () => new Promise((resolve) => {
-      server.close(async () => { await operations.wait().catch(() => {}); db.close(); resolve(); });
+      server.close(async () => { await operations.wait().catch(() => {}); await db.close(); resolve(); });
       server.closeAllConnections();
     }),
   };

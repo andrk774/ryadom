@@ -3,10 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {chromium} from 'playwright';
-import {createApp} from '../server/app.js';
+import {createTestApp} from './fixture.mjs';
 
 const root=path.resolve(os.tmpdir()),dir=fs.mkdtempSync(path.join(root,'ryadom-market-browser-'));
-const app=createApp({dataDir:dir,moderationRequired:true,abuseProtection:false,sendMail:async()=>{}});
+const app=await createTestApp({dataDir:dir,moderationRequired:true,abuseProtection:false,sendMail:async()=>{}});
 await new Promise(r=>app.server.listen(0,'127.0.0.1',r));
 const base=`http://127.0.0.1:${app.server.address().port}`;
 let browser;const errors=[];
@@ -21,7 +21,7 @@ try {
     return {context,page,id};
   }
   const seller=await account('seller'),buyer=await account('buyer',true),admin=await account('admin');
-  app.db.prepare("UPDATE users SET role='admin' WHERE id=?").run(admin.id);
+  await app.db.prepare("UPDATE users SET role='admin' WHERE id=?").run(admin.id);
   async function request(account,method,url,data) {const response=await account.context.request.fetch(base+url,{method,data});assert.ok(response.ok(),`${method} ${url}: ${response.status()} ${await response.text()}`);return response.json();}
   const product={title:'Велосипед городской',description:'Подробное описание городского велосипеда',price:1000,category:'hobby',city:'Казань',condition:'used',latitude:55.7963,longitude:49.1088};
   await buyer.page.goto(base+`/#/user/${seller.id}`);
@@ -44,6 +44,12 @@ try {
   await buyer.page.route('https://tile.openstreetmap.org/**',route=>route.fulfill({contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9C8AAAAASUVORK5CYII=','base64')}));
   await buyer.page.getByRole('link',{name:'На карте',exact:true}).click();await buyer.page.locator('.leaflet-interactive').waitFor();
   assert.equal(await buyer.page.locator('.map-results a').count(),1);
+  await buyer.page.click('#draw-route');
+  await buyer.page.locator('#market-map').click({position:{x:80,y:90}});
+  await buyer.page.locator('#market-map').click({position:{x:90,y:110}});
+  await buyer.page.waitForFunction(()=>document.querySelector('#route-status').textContent.includes('Вдоль линии'));
+  await buyer.page.click('#reset-route');
+  assert.equal(await buyer.page.locator('.map-results a:visible').count(),1);
   await buyer.page.getByText(/Координаты округлены/).waitFor();
   assert.equal(await buyer.page.locator('.leaflet-control-attribution a').filter({hasText:'OpenStreetMap'}).count(),1);
   fs.mkdirSync('.qa',{recursive:true});await buyer.page.screenshot({path:'.qa/market-map-mobile.png',fullPage:true});
@@ -60,7 +66,7 @@ try {
   await seller.page.goto(base+`/#/user/${seller.id}`);await seller.page.locator('[data-review-reply]').click();await seller.page.getByText(/Ответ продавца: Проверено/).waitFor();
   await buyer.page.reload();await buyer.page.locator('[data-review-report]').click();await buyer.page.getByText('Жалоба отправлена',{exact:true}).waitFor();
   await admin.page.reload();await admin.page.locator('[data-hide-review]').click();
-  await admin.page.waitForFunction(()=>document.querySelector('details')?.textContent.includes('Отзыв скрыт'));
+  await admin.page.waitForFunction(()=>Array.from(document.querySelectorAll('main details')).some(el=>el.textContent.includes('Отзыв скрыт')));
   const second=(await request(seller,'POST','/api/listings',{...product,title:'Второй велосипед'})).listing;
   await admin.page.reload();await admin.page.locator(`.moderation-select[value="${second.id}"]`).check();await admin.page.locator('#batch-note').fill('Нужно более подробное описание');await admin.page.locator('[data-batch=rejected]').click();await admin.page.waitForFunction(()=>!document.querySelector('.moderation-select'));
   await seller.page.goto(base+`/#/listing/${second.id}`);await seller.page.locator('#appeal-listing').click();await seller.page.getByText('Обжалование отправлено',{exact:true}).waitFor();

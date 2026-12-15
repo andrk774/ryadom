@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
-import { createApp } from '../server/app.js';
+import {createTestApp} from '../scripts/fixture.mjs';
 import { openDb } from '../server/db.js';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -12,7 +12,7 @@ async function fixture(t, options = {}) {
   const tempRoot = path.resolve(os.tmpdir());
   const dir = fs.mkdtempSync(path.join(tempRoot, 'ryadom-features-'));
   const mail = [];
-  const app = createApp({ abuseProtection: false, dataDir: dir, sendMail: async message => { mail.push(message); }, ...options });
+  const app = await createTestApp({ abuseProtection: false, dataDir: dir, sendMail: async message => { mail.push(message); }, ...options });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.server.address().port}`;
   t.after(async () => {
@@ -58,7 +58,7 @@ test('verification and reset tokens expire, are single-use and revoke sessions',
   const known = await f.anon.post('/api/auth/forgot', { email: 'owner@example.test' });
   assert.deepEqual(unknown, known);
   const expired = f.token('owner@example.test');
-  f.app.db.prepare('UPDATE account_tokens SET expires_at = 0').run();
+  await f.app.db.prepare('UPDATE account_tokens SET expires_at = 0').run();
   assert.equal((await f.anon.post('/api/auth/reset', { token: expired, password: 'new-password' })).status, 400);
   await f.anon.post('/api/auth/forgot', { email: 'owner@example.test' });
   const reset = f.token('owner@example.test');
@@ -93,7 +93,7 @@ test('profile settings validate ownership; email change requires password and co
 
 test('moderation gates all public listing paths and blocks users, with an audit trail', async t => {
   const f = await fixture(t, { moderationRequired: true }), seller = await f.register('seller'), buyer = await f.register('buyer'), mod = await f.register('moderator');
-  f.app.db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(mod.id);
+  await f.app.db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(mod.id);
   const { id } = (await seller.post('/api/listings', listing())).data.listing;
   assert.equal((await buyer.get('/api/admin')).status, 403);
   assert.equal((await buyer.patch(`/api/admin/listings/${id}`, { moderation: 'approved' })).status, 403);
@@ -125,7 +125,7 @@ test('moderation gates all public listing paths and blocks users, with an audit 
 
 test('category filters and saved searches share matching; notifications are private and deduplicated', async t => {
   const f = await fixture(t, { moderationRequired: true }), seller = await f.register('seller'), buyer = await f.register('buyer'), mod = await f.register('moderator');
-  f.app.db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(mod.id);
+  await f.app.db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(mod.id);
   await buyer.post('/api/searches', { name: 'Автомобиль', filters: { category: 'transport', min: '10000', max: '20000', attr_year_min: '2020', attr_brand: 'Lada' } });
   const { id } = (await seller.post('/api/listings', listing({ attributes: { brand: 'Lada', year: 2022, mileage: 1000, rooms: '3' } }))).data.listing;
   assert.equal((await buyer.get('/api/notifications')).data.items.length, 0);
@@ -152,7 +152,7 @@ test('chat history pagination, explicit read receipts, image validation and priv
   const { id } = (await seller.post('/api/listings', listing())).data.listing;
   const conv = (await buyer.post(`/api/listings/${id}/messages`, { text: 'start' })).data.conversationId;
   const insert = f.app.db.prepare('INSERT INTO messages (conversation_id,sender_id,text,created_at) VALUES (?,?,?,?)');
-  for (let i = 0; i < 201; i++) insert.run(conv, seller.id, 'Message ' + i, Date.now());
+  for (let i = 0; i < 201; i++) await insert.run(conv, seller.id, 'Message ' + i, Date.now());
   let page = (await buyer.get(`/api/conversations/${conv}`)).data, ids = page.messages.map(m => m.id);
   assert.equal(page.messages.length, 50);
   assert.equal((await buyer.get('/api/me')).data.unread, 201);
@@ -202,7 +202,7 @@ test('drafts accept incomplete listings, preserve changes and enforce ownership'
 });
 
 test('database migration is repeatable and preserves records', async t => {
-  const f = await fixture(t), user = await f.register('owner');
+  const f = await fixture(t,{legacy:true}), user = await f.register('owner');
   await user.post('/api/listings', listing());
   const file = path.join(f.dir, 'ryadom.db');
   const second = openDb(file);

@@ -1,7 +1,12 @@
+import {helpEditor,warning} from "./guide.js";
+import {clip,uploadClip,recordControls,translator} from './clips.js';
+import {community,kindName} from './community.js';
+import { installChat } from './social.js';
 import { createMarketUI } from './market.js';
 import { createOperationsUI } from './operations.js';
+import { templatePicker, cutBackground } from './editor-tools.js';
 export function createFeaturesUI(ctx) {
-  const { api, esc, options, bindForm, toast, view, requireLogin, formatDate, formatPrice, gridHtml, buildHash, refreshNav, render } = ctx;
+  const { api, esc, options, bindForm, toast, view, requireLogin, formatDate, formatPrice, listingPrice, gridHtml, buildHash, refreshNav, render } = ctx;
   const market = createMarketUI(ctx);
   const operations = createOperationsUI({ ...ctx, state: ctx.state });
   const fields = category => ctx.state.meta.fields[category] || [];
@@ -15,7 +20,11 @@ export function createFeaturesUI(ctx) {
         : `<input name="${key}" type="${f.type}" ${f.type === 'number' ? `min="${f.min}" max="${f.max}" step="${f.step || 1}"` : `maxlength="${f.maxLength}"`} value="${esc(value)}">`}</label>`;
     }).join('');
   }
-  const detailsHTML = listing => fields(listing.category).filter(f => listing.attributes?.[f.id] !== undefined).map(f => `<dt>${esc(f.name)}</dt><dd>${esc(listing.attributes[f.id])}</dd>`).join('');
+  const detailsHTML = listing =>
+    (listing.attributes?.kind ? `<dt>Тип объявления</dt><dd>${kindName(listing.attributes.kind)}</dd>` : '') +
+    (listing.attributes?.bundle ? `<dt>В комплекте</dt><dd class="desc">${esc(listing.attributes.bundle)}</dd>` : '') +
+    (listing.attributes?.exchange ? `<dt>Возможен обмен</dt><dd class="desc">${esc(listing.attributes.exchange)}</dd>` : '') +
+    fields(listing.category).filter(f => listing.attributes?.[f.id] !== undefined).map(f => `<dt>${esc(f.name)}</dt><dd>${esc(listing.attributes[f.id])}</dd>`).join('');
   async function report(target) {
     if (!ctx.state.user) return requireLogin();
     const reason = prompt('Опишите причину жалобы (от 5 до 1000 символов):');
@@ -43,7 +52,7 @@ export function createFeaturesUI(ctx) {
     if (!ctx.state.user) return requireLogin();
     const data = await api('/api/notifications?' + query);
     if (!isCurrent()) return;
-    view.innerHTML = `<h1>Уведомления</h1>${data.items.map(n => `<a class="row-item" href="${n.kind === 'message' ? '#/messages/' + n.conversation_id : '#/listing/' + n.listing_id}"><span class="row-main">${n.read_at ? '' : '● '}${esc(n.text)}</span><span class="small muted">${esc(formatDate(n.created_at))}</span></a>`).join('') || '<p>Новых уведомлений пока нет.</p>'}${data.nextBefore ? `<a class="btn" href="#/notifications?before=${data.nextBefore}">Ранее</a>` : ''}`;
+    view.innerHTML = `<h1>Уведомления</h1>${data.items.map(n => `<a class="row-item" href="${['login','identity'].includes(n.kind)?'#/account':['message','trade'].includes(n.kind) ? '#/messages/' + n.conversation_id : '#/listing/' + n.listing_id}"><span class="row-main">${n.read_at ? '' : '● '}${esc(n.text)}</span><span class="small muted">${esc(formatDate(n.created_at))}</span></a>`).join('') || '<p>Новых уведомлений пока нет.</p>'}${data.nextBefore ? `<a class="btn" href="#/notifications?before=${data.nextBefore}">Ранее</a>` : ''}`;
     await api('/api/notifications/read', { method: 'POST', body: { ids: data.items.map(n => n.id) } });
     refreshNav();
   }
@@ -72,11 +81,13 @@ export function createFeaturesUI(ctx) {
     if (!isCurrent()) return;
     if (!user) return requireLogin();
     let avatar = user.avatar || '', uploading = false;
-    view.innerHTML = `<div class="form-wrap"><h1>Настройки профиля</h1>
+    view.innerHTML = `<div class="form-wrap"><h1>Настройки профиля</h1><div class="browse-tools"><a class="pill" href="#/account">Вход и защита →</a><a class="pill" href="#/promotion">Продвижение</a></div>
       <div class="panel"><form id="profile"><div id="avatar-preview">${avatarHtml(user)}</div>
         <label class="field">Аватар<input id="avatar-file" type="file" accept="image/jpeg,image/png,image/webp"></label><button class="btn btn-small" type="button" id="avatar-remove">Убрать аватар</button>
         <label class="field">Имя<input name="name" value="${esc(user.name)}" minlength="2" maxlength="40" required></label>
         <label class="field">Город<select name="city">${options(ctx.state.meta.cities, user.city)}</select></label>
+        <label class="field">Адрес витрины · #/shop/<input name="handle" maxlength="30" placeholder="my_shop" value="${esc(user.handle)}"></label>
+        <label class="field">Обложка<select name="cover">${options([{id:'blue',name:'Море'},{id:'sun',name:'Закат'},{id:'forest',name:'Лес'}],user.cover || 'blue')}</select></label>
         <label class="field">О себе<textarea name="about" maxlength="1000">${esc(user.about)}</textarea></label>
         <button class="btn btn-primary" type="submit">Сохранить профиль</button></form></div>
       <div class="panel"><h2>Email</h2><p>${esc(user.email)} — ${user.emailVerified ? 'подтверждён' : 'не подтверждён'}</p>
@@ -90,7 +101,7 @@ export function createFeaturesUI(ctx) {
       catch (e) { toast(e.message); } finally { uploading = false; button.disabled = false; }
     });
     view.querySelector('#avatar-remove').addEventListener('click', () => { avatar = ''; view.querySelector('#avatar-preview').innerHTML = avatarHtml({ ...user, avatar }); });
-    bindForm(view.querySelector('#profile'), async body => { if (uploading) throw new Error('Дождитесь загрузки фото'); const data = await api('/api/me/profile', { method: 'PATCH', body: { ...body, avatar } }); ctx.state.user = data.user; refreshNav(); toast('Профиль сохранён'); });
+    bindForm(view.querySelector('#profile'), async body => { if (uploading) throw new Error('Дождитесь загрузки вложения'); const data = await api('/api/me/profile', { method: 'PATCH', body: { ...body, avatar } }); ctx.state.user = data.user; refreshNav(); toast('Профиль сохранён'); });
     if (!user.emailVerified) bindForm(view.querySelector('#verify-mail'), async () => { await api('/api/auth/verification', { method: 'POST' }); toast('Письмо отправлено'); });
     bindForm(view.querySelector('#email-form'), async body => { await api('/api/me/email', { method: 'POST', body }); toast('Подтвердите новый адрес по ссылке из письма'); });
     bindForm(view.querySelector('#preferences'), async body => { await api('/api/me/preferences', { method: 'PATCH', body: { emailNotifications: body.emailNotifications === 'true' } }); refreshNav(); toast('Настройка сохранена'); });
@@ -109,30 +120,70 @@ export function createFeaturesUI(ctx) {
     if (!ctx.state.user) return requireLogin();
     let draftId = fromDraft ? Number(id) : null;
     const draft = fromDraft ? await api(`/api/drafts/${id}`) : null;
+    const stores=await api('/api/me/stores');
     const listingId = draft ? draft.listing_id : id;
     const existing = listingId ? (await api(`/api/listings/${listingId}`)).listing : null;
     if (!isCurrent()) return;
     if (existing && existing.userId !== ctx.state.user.id) throw new Error('Это не ваше объявление');
     const l = draft?.payload || existing || { title: '', description: '', price: '', category: '', city: ctx.state.user.city, condition: 'used', photos: [], attributes: {} };
+    const allowSchedule = !existing || existing.status === 'scheduled';
+    const when = new Date(l.publishAt);
+    const dateValue = l.publishAt && Number.isFinite(when.getTime())
+      ? new Date(when.getTime()-when.getTimezoneOffset()*60000).toISOString().slice(0,16) : '';
+    let video=l.attributes?.video || '';
     let photos = [...(l.photos || [])], busy = false, timer, dirty = false, publishing = false, pendingSaves = 0, saveQueue = Promise.resolve();
     view.innerHTML = `<div class="form-wrap"><div class="panel"><h1>${existing ? 'Редактирование' : 'Новое объявление'}</h1>
       <p class="small muted" id="draft-state" role="status">${draft ? 'Черновик восстановлен' : 'Изменения сохраняются в черновик автоматически'}</p>
-      <form id="editor"><label class="field">Название<input name="title" required minlength="3" maxlength="100" value="${esc(l.title)}"></label>
+      <form id="editor">
+        <label class="field">Тип объявления<select name="kind" ${existing?'disabled':''}>${options([{id:'sale',name:'Продаю'},{id:'rental',name:'Сдаю в аренду'},{id:'wanted',name:'Ищу товар'},...community],l.attributes?.kind || 'sale')}</select></label>
+        <label class="field">Магазин на вашей витрине
+          <input name="store" list="my-stores" minlength="2" maxlength="50" placeholder="Необязательно" value="${esc(l.attributes?.store)}">
+          <datalist id="my-stores">${options(stores.names)}</datalist>
+          <span class="hint">Введите новое название или выберите существующее. Магазин появится в профиле после публикации.</span>
+        </label>
+        <label><input type="checkbox" name="urgent" ${l.attributes?.urgent?'checked':''}> Срочно · первые 72 часа публикации</label>
+        <label class="field">Название<input name="title" required minlength="3" maxlength="100" value="${esc(l.title)}"></label>
         <div class="two"><label class="field">Категория<select name="category" required><option value="">Выберите…</option>${options(ctx.state.meta.categories, l.category)}</select></label>
-        <label class="field">Цена, ₽<input name="price" type="number" min="0" max="100000000000" step="1" required value="${esc(l.price)}"><span class="hint">0 — отдам даром</span></label>
+        <label class="field"><span id="price-label">Цена, ₽</span><input name="price" type="number" min="0" max="100000000000" step="1" required value="${esc(l.price)}"><span class="hint">0 — бесплатно</span></label>
         <label class="field">Город<select name="city">${options(ctx.state.meta.cities, l.city)}</select></label>
         <label class="field">Состояние<select name="condition">${options(ctx.state.meta.conditions, l.condition)}</select></label></div>
         ${operations.locationHTML(l)}<div class="two" id="category-fields">${fieldsHTML(l.category, l.attributes)}</div>
         <label class="field">Описание<textarea name="description" required minlength="10" maxlength="5000" rows="7">${esc(l.description)}</textarea></label>
+        <details class="offer-options" ${l.attributes?.bundle || l.attributes?.exchange ? 'open' : ''}>
+          <summary>Комплект и обмен</summary>
+          <label class="field">Состав комплекта<textarea name="bundle" maxlength="2020" placeholder="Одна вещь на каждой строке">${esc(l.attributes?.bundle)}</textarea>
+          <span class="hint">От 2 до 20 строк. Укажите общую цену за все вещи.</span></label>
+          <label class="field">На что готовы обменять<input name="exchange" maxlength="300" value="${esc(l.attributes?.exchange)}" placeholder="Например, на горный велосипед"></label>
+        </details>
         <div class="field">Фотографии <span class="hint">до 10, JPEG/PNG/WebP до 10 МБ; первая — главная</span><div class="photo-grid" id="photos"></div></div>
+        <label class="field">Видео · первые 60 секунд, до 20 МБ<input id="listing-video" type="file" accept="video/webm,video/mp4,video/quicktime"></label>
+        <div id="video-preview"></div>
+        ${allowSchedule ? `<label class="field">Опубликовать не раньше
+          <input type="datetime-local" name="schedule" value="${esc(dateValue)}">
+          <span class="hint">Время на вашем устройстве. Оставьте пустым для публикации сразу после одобрения.</span></label>` : ''}
         <div class="row-actions"><button class="btn" type="button" id="preview-button">Предпросмотр</button><button class="btn" type="button" id="save-draft">Сохранить черновик</button><button class="btn btn-primary" type="submit">${existing ? 'Сохранить объявление' : 'Опубликовать'}</button></div>
         ${ctx.state.meta.moderationRequired ? '<p class="hint">После публикации и изменения объявление проверяет модератор.</p>' : ''}
       </form><section id="preview" class="panel preview" hidden aria-label="Предпросмотр объявления"></section></div></div>`;
     const form = view.querySelector('#editor'), grid = view.querySelector('#photos'), status = view.querySelector('#draft-state');
+    const kindLabel = () => {
+      const found=form.elements.kind.value==='found';
+      form.elements.price.readOnly=found;
+      if(found) form.elements.price.value=0;
+      form.querySelector('#price-label').textContent = ({sale:'Цена, ₽',rental:'Цена за сутки, ₽',wanted:'Бюджет, ₽',task:'Вознаграждение, ₽',lost:'Вознаграждение, ₽',found:'Возврат владельцу, 0 ₽',group:'Взнос с участника, ₽'})[form.elements.kind.value];
+    };
+    form.elements.kind.onchange = kindLabel;
+    kindLabel();
     function values() {
       const data = Object.fromEntries(new FormData(form)), attributes = {};
       for (const f of fields(data.category)) if (data[`attr_${f.id}`] !== '') attributes[f.id] = data[`attr_${f.id}`];
-      return { title: data.title, price: data.price, category: data.category, city: data.city, condition: data.condition, description: data.description, attributes, photos: [...photos], district: data.district, latitude: data.latitude, longitude: data.longitude };
+      if (form.elements.kind.value !== 'sale') attributes.kind=form.elements.kind.value;
+      if(data.store.trim()) attributes.store=data.store.trim();
+      if(video) attributes.video=video;
+      if (data.urgent) attributes.urgent=true;
+      if (data.bundle.trim()) attributes.bundle = data.bundle.trim();
+      if (data.exchange.trim()) attributes.exchange = data.exchange.trim();
+      const publishAt = data.schedule ? new Date(data.schedule).getTime() : null;
+      return { ...(allowSchedule ? {publishAt} : {}), title: data.title, price: data.price, category: data.category, city: data.city, condition: data.condition, description: data.description, attributes, photos: [...photos], district: data.district, latitude: data.latitude, longitude: data.longitude };
     }
     function save() {
       clearTimeout(timer);
@@ -153,13 +204,42 @@ export function createFeaturesUI(ctx) {
     ctx.setStopPolling(() => { clearTimeout(timer); if (!publishing) save().catch(() => {}); });
     const unload = e => { if (dirty || busy || pendingSaves) { e.preventDefault(); e.returnValue = ''; } };
     window.addEventListener('beforeunload', unload, { signal: ctx.getSignal() });
+    if (allowSchedule) {
+      const updateLabel = () => {
+        form.querySelector('[type=submit]').textContent = form.elements.schedule.value ? 'Запланировать' : existing ? 'Сохранить объявление' : 'Опубликовать';
+      };
+      form.elements.schedule.oninput = updateLabel;
+      updateLabel();
+    }
+    helpEditor({form,ctx,values,changed,existing});
+    templatePicker(form,ctx.state.user.id,values,changed,toast);
     operations.bindLocation(form, changed);
     form.addEventListener('input', changed);
     form.addEventListener('change', changed);
     form.elements.category.addEventListener('change', () => { view.querySelector('#category-fields').innerHTML = fieldsHTML(form.elements.category.value); changed(); });
-    function setBusy(value) { busy = value; form.querySelector('button[type=submit]').disabled = value; drawPhotos(); }
+    const videoInput=form.querySelector('#listing-video'), videoBox=form.querySelector('#video-preview');
+    function previewVideo() {
+      videoBox.innerHTML=video ? clip(video)+'<button type="button" class="pill">Убрать видео</button>' : '';
+    }
+    previewVideo();
+    videoBox.onclick=e=>{
+      if(e.target.closest('button') && !busy) { video=''; previewVideo(); changed(); }
+    };
+    videoInput.onchange=async()=>{
+      const file=videoInput.files[0];
+      if(!file || busy) return;
+      setBusy(true);
+      videoBox.textContent='Обработка видео…';
+      try {
+        video=(await uploadClip(api,file,'video',false)).url;
+        previewVideo();
+        changed();
+      } catch(err) { toast(err.message); }
+      finally { videoInput.value=''; setBusy(false); previewVideo(); }
+    };
+    function setBusy(value) { busy = value; videoInput.disabled=value; form.querySelector('button[type=submit]').disabled = value; drawPhotos(); }
     function drawPhotos() {
-      grid.innerHTML = photos.map((url, i) => `<div class="photo-item"><img src="${esc(url)}" alt="Фото ${i + 1}"><div class="photo-tools"><button type="button" data-photo-action="main" data-index="${i}" ${busy ? 'disabled' : ''} aria-label="Сделать главным">${i ? '☆' : '★'}</button><button type="button" data-photo-action="left" data-index="${i}" ${busy || !i ? 'disabled' : ''} aria-label="Переместить влево">←</button><button type="button" data-photo-action="rotate" data-index="${i}" ${busy ? 'disabled' : ''} aria-label="Повернуть">↻</button><button type="button" data-photo-action="delete" data-index="${i}" ${busy ? 'disabled' : ''} aria-label="Удалить">×</button></div></div>`).join('') + (photos.length < 10 ? `<label class="photo-add">${busy ? 'Обработка…' : '+ Добавить фото'}<input type="file" accept="image/jpeg,image/png,image/webp" multiple ${busy ? 'disabled' : ''}></label>` : '');
+      grid.innerHTML = photos.map((url, i) => `<div class="photo-item"><img src="${esc(url)}" alt="Фото ${i + 1}"><div class="photo-tools"><button type="button" data-photo-action="main" data-index="${i}" ${busy ? 'disabled' : ''} aria-label="Сделать главным">${i ? '☆' : '★'}</button><button type="button" data-photo-action="left" data-index="${i}" ${busy || !i ? 'disabled' : ''} aria-label="Переместить влево">←</button><button type="button" data-photo-action="rotate" data-index="${i}" ${busy ? 'disabled' : ''} aria-label="Повернуть">↻</button><button type="button" data-photo-action="enhance" data-index="${i}" ${busy ? 'disabled' : ''} aria-label="Улучшить фото">☀</button><button type="button" data-photo-action="cut" data-index="${i}" ${busy ? 'disabled' : ''} aria-label="Удалить однотонный фон">✂</button><button type="button" data-photo-action="delete" data-index="${i}" ${busy ? 'disabled' : ''} aria-label="Удалить">×</button></div></div>`).join('') + (photos.length < 10 ? `<label class="photo-add">${busy ? 'Обработка…' : '+ Добавить фото'}<input type="file" accept="image/jpeg,image/png,image/webp" multiple ${busy ? 'disabled' : ''}></label>` : '');
       grid.querySelector('input')?.addEventListener('change', async event => {
         const files = [...event.target.files].slice(0, 10 - photos.length); setBusy(true);
         try { for (const file of files) {
@@ -174,14 +254,20 @@ export function createFeaturesUI(ctx) {
       if (action === 'delete') photos.splice(i, 1);
       if (action === 'main') photos.unshift(...photos.splice(i, 1));
       if (action === 'left' && i) [photos[i - 1], photos[i]] = [photos[i], photos[i - 1]];
-      if (action === 'rotate') {
+      if (['rotate','enhance','cut'].includes(action)) {
         setBusy(true);
         try {
           const img = new Image(); img.src = photos[i]; await img.decode();
-          const canvas = document.createElement('canvas'); canvas.width = img.naturalHeight; canvas.height = img.naturalWidth;
-          const c = canvas.getContext('2d'); c.translate(canvas.width, 0); c.rotate(Math.PI / 2); c.drawImage(img, 0, 0);
+          const canvas = document.createElement('canvas');
+          canvas.width = action === 'rotate' ? img.naturalHeight : img.naturalWidth;
+          canvas.height = action === 'rotate' ? img.naturalWidth : img.naturalHeight;
+          const c = canvas.getContext('2d');
+          if (action === 'rotate') { c.translate(canvas.width,0); c.rotate(Math.PI/2); }
+          if (action === 'enhance') c.filter = 'brightness(1.04) contrast(1.08) saturate(1.08)';
+          c.drawImage(img,0,0);
+          if (action === 'cut') cutBackground(c,canvas.width,canvas.height);
           const file = await new Promise(resolve => canvas.toBlob(resolve, 'image/webp', 0.9));
-          if (!file) throw new Error('Не удалось повернуть фото');
+          if (!file) throw new Error('Не удалось обработать фото');
           photos[i] = (await api('/api/uploads', { method: 'POST', file })).url;
         } catch (e) { toast(e.message); } finally { setBusy(false); }
       }
@@ -191,20 +277,23 @@ export function createFeaturesUI(ctx) {
     view.querySelector('#save-draft').addEventListener('click', () => { dirty = true; save().catch(e => toast(e.message)); });
     view.querySelector('#preview-button').addEventListener('click', () => {
       const v = values(), preview = view.querySelector('#preview'); preview.hidden = false;
-      preview.innerHTML = `<h2>${esc(v.title || 'Без названия')}</h2><p class="price-big">${formatPrice(Number(v.price) || 0)}</p>${v.photos.map(url => `<img class="preview-photo" src="${esc(url)}" alt="Фото объявления">`).join('')}<dl class="facts">${detailsHTML(v)}</dl><p class="desc">${esc(v.description)}</p><p class="muted">${esc(v.city)} · Предпросмотр — пока не опубликовано</p>`;
+      preview.innerHTML = `<h2>${esc(v.title || 'Без названия')}</h2><p class="price-big">${listingPrice({...v,price:Number(v.price) || 0})}</p>${clip(video)}${v.photos.map(url => `<img class="preview-photo" src="${esc(url)}" alt="Фото объявления">`).join('')}<dl class="facts">${detailsHTML(v)}</dl><p class="desc">${esc(v.description)}</p><p class="muted">${esc(v.city)} · Предпросмотр — пока не опубликовано</p>`;
       preview.scrollIntoView({ block: 'start', behavior: 'smooth' });
     });
     bindForm(form, async () => {
       if (busy || publishing) throw new Error('Дождитесь загрузки фотографий');
       const body = values(); body.price = Number(body.price);
+      if (body.publishAt != null && (!Number.isFinite(body.publishAt) || body.publishAt <= Date.now())) {
+        throw new Error('Укажите время в будущем или очистите дату');
+      }
       dirty = true; const pending = save(); publishing = true; clearTimeout(timer);
       form.querySelectorAll('input,select,textarea,button').forEach(el => { el.disabled = true; });
       try {
         await pending;
         const { listing } = await api(existing ? `/api/listings/${existing.id}` : '/api/listings', { method: existing ? 'PATCH' : 'POST', body });
         if (draftId) await api(`/api/drafts/${draftId}`, { method: 'DELETE' }).catch(() => toast('Объявление сохранено, но черновик не удалён'));
-        toast(listing.moderation === 'pending' ? 'Объявление отправлено на проверку' : 'Объявление сохранено'); location.hash = `#/listing/${listing.id}`;
-      } catch (e) { publishing = false; form.querySelectorAll('input,select,textarea,button').forEach(el => { el.disabled = false; }); drawPhotos(); throw e; }
+        toast(listing.publishAt ? 'Публикация запланирована' : listing.moderation === 'pending' ? 'Объявление отправлено на проверку' : 'Объявление сохранено'); location.hash = `#/listing/${listing.id}`;
+      } catch (e) { publishing = false; form.querySelectorAll('input,select,textarea,button').forEach(el => { el.disabled = false; }); form.elements.kind.disabled=Boolean(existing); drawPhotos(); throw e; }
     });
   }
 
@@ -215,18 +304,47 @@ export function createFeaturesUI(ctx) {
     let messages = new Map(chat.messages.map(m => [m.id, m])), nextBefore = chat.nextBefore, attachments = [], uploading = false, polling = false;
     view.innerHTML = `<div class="form-wrap"><div class="chat-head"><button class="btn btn-small" id="block-chat" type="button">${chat.blockedByMe ? 'Разблокировать' : 'Заблокировать'}</button><div><a href="#/user/${chat.other.id}">${esc(chat.other.name)}</a><div>${esc(chat.listing.title)}</div></div></div>
       <button class="btn btn-small" id="older" ${nextBefore ? '' : 'hidden'}>Загрузить предыдущие сообщения</button><div id="trade" class="panel"></div><div class="chat-log" id="log" aria-live="polite"></div>
-      ${chat.blocked ? '<p class="notice">Отправка сообщений недоступна: участник заблокирован.</p>' : ''}<form id="send" class="chat-form"><textarea name="text" maxlength="2000" placeholder="Сообщение" aria-label="Сообщение"></textarea><button class="btn btn-primary" type="submit">Отправить</button></form>
-      <label class="field">Фото в переписку (до 3)<input id="chat-files" type="file" accept="image/jpeg,image/png,image/webp" multiple></label><div id="attachments" class="row-actions"></div></div>`;
+      ${chat.blocked ? '<p class="notice">Отправка сообщений недоступна: участник заблокирован.</p>' : ''}${chat.blocked ? '' : `<div class="browse-tools" id="quick">${['Ещё актуально?', 'Когда удобно встретиться?', 'Спасибо!'].map(text => `<button class="pill" type="button">${text}</button>`).join('')}</div>`}<form id="send" class="chat-form"><textarea name="text" maxlength="2000" placeholder="Сообщение" aria-label="Сообщение"></textarea><button class="btn btn-primary" type="submit">Отправить</button></form>
+      <label class="field">Фото, аудио или видео · до 3 файлов, первые 60 секунд записи, до 20 МБ<input id="chat-files" type="file" accept="image/jpeg,image/png,image/webp,audio/*,video/*" multiple></label><div id="record" class="browse-tools"></div><div id="attachments" class="row-actions"></div></div>`;
     const log = view.querySelector('#log'), older = view.querySelector('#older'), form = view.querySelector('#send'), files = view.querySelector('#chat-files');
+    view.querySelectorAll('#quick button').forEach(button => {
+      button.onclick = () => {
+        const field = form.elements.text;
+        if (field.disabled) return;
+        field.setRangeText(button.textContent, field.selectionStart, field.selectionEnd, 'end');
+        field.focus();
+      };
+    });
+    const social=installChat({chat,view,api,esc,toast,formatPrice,bindForm,signal:ctx.getSignal(),refresh,messages});
     const refreshTrade=market.tradePanel(id,view.querySelector('#trade'),isCurrent);
     await refreshTrade();
     if(!isCurrent())return;
     view.querySelector('#block-chat').addEventListener('click', () => operations.block(chat.other.id, !chat.blockedByMe));
-    function applyBlock() { form.querySelectorAll('textarea,button').forEach(el => { el.disabled = chat.blocked || uploading; }); files.disabled = chat.blocked || uploading; }
+    const record=view.querySelector('#record');
+    const stopRecord=recordControls(record,ctx.getSignal(),(file,type)=>attach([file],type),toast);
+    const translate=translator(log,ctx.getSignal(),toast);
+    function applyBlock() {
+      record.hidden=chat.blocked || uploading;
+      if(chat.blocked) stopRecord?.(); form.querySelectorAll('textarea,button').forEach(el => { el.disabled = chat.blocked || uploading; }); files.disabled = chat.blocked || uploading; }
     applyBlock();
+    let lastMarkup='';
     function draw(keep = false) {
       const oldHeight = log.scrollHeight, oldTop = log.scrollTop, nearBottom = oldHeight - oldTop - log.clientHeight < 80;
-      log.innerHTML = [...messages.values()].sort((a,b) => a.id - b.id).map(m => `<div class="msg${m.mine ? ' mine' : ''}" data-message="${m.id}">${esc(m.text)}${(m.attachments || []).map(url => `<a href="${esc(url)}" target="_blank" rel="noopener"><img class="chat-photo" src="${esc(url)}" alt="Фото в переписке"></a>`).join('')}<time>${esc(formatDate(m.createdAt))}${m.mine ? (m.readAt ? ' · Прочитано' : ' · Отправлено') : ''}</time></div>`).join('');
+      const markup = [...messages.values()].sort((a,b) => a.id - b.id).map(m => `<div class="msg${m.mine ? ' mine' : ''}" data-message="${m.id}">${warning(m)}${social.quote(m)}<span class="original">${esc(m.text)}</span>${(m.attachments || []).map(url => clip(url) || `<a href="${esc(url)}" target="_blank" rel="noopener"><img class="chat-photo" src="${esc(url)}" alt="Фото в переписке"></a>`).join('')}<time>${esc(formatDate(m.createdAt))}${m.mine ? (m.readAt ? ' · Прочитано' : ' · Отправлено') : ''}</time>${social.actions(m)}</div>`).join('');
+      if(markup!==lastMarkup) {
+        const playing=new Map([...log.querySelectorAll('.clip')].map(el=>[el.closest('[data-message]').dataset.message+el.src,el]));
+        log.innerHTML=markup;
+        for(const el of log.querySelectorAll('.clip')) {
+          const old=playing.get(el.closest('[data-message]').dataset.message+el.src);
+          if(old) {
+            const resume=!old.paused;
+            el.replaceWith(old);
+            if(resume) old.play().catch(()=>{});
+          }
+        }
+        translate();
+        lastMarkup=markup;
+      }
       log.scrollTop = keep ? oldTop + log.scrollHeight - oldHeight : nearBottom ? log.scrollHeight : oldTop;
       older.hidden = !nextBefore;
       markVisible();
@@ -245,7 +363,9 @@ export function createFeaturesUI(ctx) {
         const previousNewest = Math.max(0, ...messages.keys());
         let next = await api(`/api/conversations/${id}`);
         if (!isCurrent()) return;
-        chat.blocked = next.blocked; chat.blockedByMe = next.blockedByMe; applyBlock();
+        social.sync(next);
+        view.querySelector('#block-chat').textContent=next.blockedByMe?'Разблокировать':'Заблокировать';
+        applyBlock();
         const incoming = [...next.messages];
         // Fill gaps after a sleeping tab rather than silently dropping messages between polls.
         while (next.nextBefore && next.messages[0]?.id > previousNewest) {
@@ -266,19 +386,28 @@ export function createFeaturesUI(ctx) {
     document.addEventListener('visibilitychange', () => { if (!document.hidden) { markVisible(); refresh().catch(() => {}); } }, { signal: ctx.getSignal() });
     function drawAttachments() {
       const holder = view.querySelector('#attachments'); if (!holder) return;
-      holder.innerHTML = attachments.map((url,i) => `<button class="btn btn-small" type="button" data-remove-attachment="${i}">Фото ${i+1} ×</button>`).join('');
+      holder.innerHTML = attachments.map((url,i) => `<button class="btn btn-small" type="button" data-remove-attachment="${i}">${url.endsWith('.ogg')?'Голос':url.endsWith('.webm')?'Видео':'Фото'} ${i+1} ×</button>${clip(url)}`).join('');
       holder.querySelectorAll('button').forEach(b => b.addEventListener('click', () => { attachments.splice(Number(b.dataset.removeAttachment),1); drawAttachments(); }));
     }
-    files.addEventListener('change', async event => {
-      uploading = true; form.querySelector('button').disabled = true; files.disabled = true;
-      try { for (const file of [...event.target.files].slice(0,3-attachments.length)) { const {url} = await api('/api/uploads?scope=chat', {method:'POST',file}); attachments.push(url); } }
-      catch (e) { toast(e.message); } finally { uploading = false; form.querySelector('button').disabled = false; files.disabled = false; files.value = ''; if (isCurrent()) drawAttachments(); }
-    });
+    files.onchange=()=>attach([...files.files]);
+    async function attach(selected,type) {
+      if(uploading || chat.blocked) return;
+      if(attachments.length>=3) return toast('В сообщении уже три файла');
+      uploading = true; applyBlock(); view.querySelector('#attachments').textContent='Обработка вложений…';
+      try {
+        for (const file of selected.slice(0,3-attachments.length)) {
+          const kind=type || file.type.split('/')[0];
+          const {url}=await (['audio','video'].includes(kind)?uploadClip(api,file,kind):api('/api/uploads?scope=chat',{method:'POST',file}));
+          attachments.push(url);
+        }
+      }
+      catch (e) { toast(e.message); } finally { uploading = false; applyBlock(); files.value = ''; if (isCurrent()) drawAttachments(); }
+    }
     bindForm(form, async ({ text }) => {
       if (chat.blocked) throw new Error('Собеседник заблокирован');
-      if (uploading) throw new Error('Дождитесь загрузки фото');
-      await api(`/api/conversations/${id}/messages`, { method: 'POST', body: { text, attachments } });
-      form.reset(); attachments = []; if (isCurrent()) drawAttachments(); await refresh();
+      if (uploading) throw new Error('Дождитесь загрузки вложения');
+      await api(`/api/conversations/${id}/messages`, { method: 'POST', body: { text, attachments, replyTo:social.replyTo } });
+      form.reset(); social.sent(); attachments = []; if (isCurrent()) drawAttachments(); await refresh();
     });
     form.elements.text.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!form.querySelector('button').disabled) form.requestSubmit(); } });
     draw(); log.scrollTop = log.scrollHeight; markVisible();
@@ -290,7 +419,7 @@ export function createFeaturesUI(ctx) {
     const data = await api('/api/admin?' + query);
     if (!isCurrent()) return;
     const actionNames={approved:'Объявление одобрено',rejected:'Объявление отклонено',block:'Пользователь заблокирован',unblock:'Пользователь разблокирован','close-report':'Жалоба закрыта','hide-review':'Отзыв скрыт','restore-review':'Отзыв восстановлен','appeal-accepted':'Обжалование удовлетворено','appeal-rejected':'Обжалование отклонено'};
-    view.innerHTML = `<h1>Модерация</h1><p><a class="btn" href="#/operations">Состояние сервиса</a></p><h2>Объявления на проверке</h2>${data.listings.map(l => `<div class="panel moderation-item"><a href="#/listing/${l.id}"><strong>${esc(l.title)}</strong></a><p class="desc">${esc(l.description)}</p><p>${formatPrice(l.price)} · ${esc(l.city)}</p><div class="thumbs">${l.photos.map(url => `<a href="${esc(url)}" target="_blank" rel="noopener"><img src="${esc(url)}" alt="Фото объявления"></a>`).join('')}</div><div class="row-actions"><button class="btn btn-primary" data-moderate="approved" data-id="${l.id}">Одобрить</button><button class="btn btn-danger" data-moderate="rejected" data-id="${l.id}">Отклонить</button></div></div>`).join('') || '<p>Очередь пуста.</p>'}
+    view.innerHTML = `<h1>Модерация</h1><a class="btn btn-primary" href="#/desk">Споры, проверки и промокоды</a><p><a class="btn" href="#/operations">Состояние сервиса</a></p><h2>Объявления на проверке</h2>${data.listings.map(l => `<div class="panel moderation-item"><a href="#/listing/${l.id}"><strong>${esc(l.title)}</strong></a><p class="desc">${esc(l.description)}</p>${l.publishAt ? `<p>План публикации: ${new Date(l.publishAt).toLocaleString('ru-RU')}</p>` : ''}<dl class="facts">${detailsHTML(l)}</dl>${clip(l.attributes.video)}<p>${listingPrice(l)} · ${esc(l.city)}</p><div class="thumbs">${l.photos.map(url => `<a href="${esc(url)}" target="_blank" rel="noopener"><img src="${esc(url)}" alt="Фото объявления"></a>`).join('')}</div><div class="row-actions"><button class="btn btn-primary" data-moderate="approved" data-id="${l.id}">Одобрить</button><button class="btn btn-danger" data-moderate="rejected" data-id="${l.id}">Отклонить</button></div></div>`).join('') || '<p>Очередь пуста.</p>'}
       <h2 class="section-gap">Жалобы</h2>${data.reports.map(r => `<div class="panel moderation-item"><a href="#/${r.listing_id ? 'listing/' + r.listing_id : 'user/' + (r.review_seller || r.user_id)}">Открыть ${r.listing_id ? 'объявление' : 'профиль'}</a><p>${esc(r.reason)}</p>${r.review_id ? `<blockquote>${esc(r.review_text)}</blockquote>` : ''}<div class="row-actions">${r.review_id ? `<button class="btn btn-danger" data-hide-review="${r.review_id}">Скрыть отзыв</button>` : r.listing_id ? `<button class="btn btn-danger" data-moderate="rejected" data-id="${r.listing_id}">Снять объявление</button>` : `<button class="btn btn-danger" data-block="${r.user_id}" data-value="true">Заблокировать</button>`}<button class="btn" data-close-report="${r.id}">Закрыть жалобу</button></div></div>`).join('') || '<p>Открытых жалоб нет.</p>'}
       <h2 class="section-gap">Пользователи</h2>${data.users.map(u => `<div class="row-item"><a class="row-main" href="#/user/${u.id}">${esc(u.name)}<span class="small muted"> · ${esc(u.email)}</span></a>${u.role === 'admin' ? '<span class="tag">Модератор</span>' : `<button class="btn btn-small" data-block="${u.id}" data-value="${!u.blocked}">${u.blocked ? 'Разблокировать' : 'Заблокировать'}</button>`}</div>`).join('')}
       <details><summary>Журнал действий</summary>${data.log.map(l => `<p class="small">${esc(formatDate(l.created_at))}: ${esc(actionNames[l.action] || l.action)} №${l.target_id} · Модератор №${l.admin_id} — ${esc(l.note)}${l.action==='hide-review'?` <button class="btn btn-small" data-restore-review="${l.target_id}">Восстановить отзыв №${l.target_id}</button>`:''}</p>`).join('')}</details>

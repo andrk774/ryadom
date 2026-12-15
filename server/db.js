@@ -90,6 +90,16 @@ export function openDb(path) {
   if (previousVersion < 1) migrate(db);
   if (previousVersion < 2) upgradeOperations(db);
   if (previousVersion < 3) upgradeMarket(db);
+  db.exec(`CREATE TABLE IF NOT EXISTS storefronts (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    handle TEXT UNIQUE COLLATE NOCASE, cover TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS price_history (
+    id INTEGER PRIMARY KEY, listing_id INTEGER NOT NULL REFERENCES listings(id) ON DELETE CASCADE,
+    price INTEGER NOT NULL, recorded_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS price_history_listing ON price_history(listing_id,id);
+`);
   db.function('distance_km', { deterministic: true }, distanceKm);
   return db;
 }
