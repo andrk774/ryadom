@@ -1,4 +1,4 @@
-import {favoriteChanged, notify, revealResults, swapPhoto} from './motion.js';
+import {downloadReady, favoriteChanged, notify, revealResults, swapPhoto} from './motion.js';
 import {symbol} from './symbols.js';
 import {hub} from './hub.js';
 import {smartQuery} from './guide.js';
@@ -63,8 +63,8 @@ function stars(rating) {
   return `<span class="stars" aria-label="Оценка ${rating} из 5">${'★'.repeat(full)}${'☆'.repeat(5 - full)}</span>`;
 }
 
-function toast(message) {
-  notify(toastEl, message);
+function toast(message, kind) {
+  notify(toastEl, message, kind);
 }
 
 class ApiError extends Error {
@@ -368,7 +368,8 @@ async function listingPage([id], _, isCurrent) {
     button.disabled = true;
     try {
       const {image,url} = await api('/api/listings/' + l.id + '/qr');
-      box.innerHTML = `<img alt="QR-код объявления" src="${esc(image)}"><a href="${esc(image)}" download="ryadom-${l.id}.png">Скачать QR-код</a><p class="hint">${esc(url)}</p>`;
+      box.innerHTML = `<img alt="QR-код объявления" src="${esc(image)}"><a class="btn" href="${esc(image)}" download="ryadom-${l.id}.png">Скачать QR-код</a><p class="hint">${esc(url)}</p>`;
+      box.querySelector('a').addEventListener('click', e => downloadReady(e.currentTarget));
     } catch (err) { toast(err.message); }
     finally { button.disabled = false; }
   });
@@ -412,7 +413,7 @@ async function listingPage([id], _, isCurrent) {
       favBig.dataset.on = String(on);
       favBig.textContent = on ? '♥ В избранном' : '♡ В избранное';
       favBig.setAttribute('aria-pressed', String(on));
-      favoriteChanged(favBig, on);
+      favoriteChanged(favBig, on, l.category);
     } catch (err) { if (!isAuthError(err)) toast(err.message); }
     finally { favBig.disabled = false; }
   });
@@ -571,7 +572,7 @@ async function userPage([id], query, isCurrent) {
   if (form) {
     bindForm(form, async ({ rating, text, dealId }) => {
       await api(`/api/users/${id}/reviews`, { method: 'POST', body: { rating: Number(rating), text, dealId:Number(dealId) } });
-      toast('Спасибо за отзыв!');
+      toast('Спасибо за отзыв!', 'review');
       render();
     });
   }

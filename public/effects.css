@@ -1,0 +1,124 @@
+/* The label stays in normal flow. The artwork is decorative and never handles input. */
+#fav-big, #export-stats, #download-template, #listing-qr a { position:relative }
+.action-art { display:none }
+@property --ry-progress { syntax:"<integer>"; inherits:true; initial-value:0 }
+
+@media (prefers-reduced-motion:no-preference) {
+  :is(#download-template,#export-stats)[aria-busy=true] { color:transparent }
+  :is(#download-template,#export-stats)[aria-busy=true]::after {
+    content:""; position:absolute; inset:0; margin:auto; width:1em; height:1em;
+    border:2px solid var(--accent); border-right-color:transparent; border-radius:50%;
+    animation:ry-spin .8s linear infinite;
+  }
+  .action-art {
+    position:absolute; inset:0; display:grid; place-items:center;
+    border-radius:inherit; background:inherit; overflow:hidden; pointer-events:none;
+    --duration:1.65s;
+    animation:ry-cover var(--duration) ease both;
+  }
+  .action-art > * { position:absolute }
+  .action-art svg {
+    fill:none; stroke:currentColor; stroke-width:2.2;
+    stroke-linecap:round; stroke-linejoin:round;
+  }
+  .action-art .action-check, .drop-arrow { width:30px; height:30px }
+  .action-check { animation:ry-check var(--duration) ease both }
+  .action-check path { stroke-dasharray:1; animation:ry-tick var(--duration) ease both }
+  @keyframes ry-cover {
+    0%,100% { opacity:0 }
+    7%,92% { opacity:1 }
+  }
+  @keyframes ry-check {
+    0%,71% { opacity:0; scale:.35 }
+    80% { opacity:1; scale:1.12 }
+    87%,100% { opacity:1; scale:1 }
+  }
+  @keyframes ry-tick {
+    0%,76% { stroke-dashoffset:1 }
+    88%,100% { stroke-dashoffset:0 }
+  }
+
+  /* A miniature of the listing category lands in the cart. */
+  .cart {
+    display:grid; place-items:center; width:36px; height:32px; color:var(--ink);
+    animation:ry-cart var(--duration) cubic-bezier(.25,.8,.35,1) both;
+  }
+  .cart-heart { stroke:none; fill:var(--hot); animation:ry-heart var(--duration) ease both }
+  .cart svg:not(.category-symbol) { width:100%; height:100% }
+  .cart .category-symbol {
+    position:absolute; color:#00847e; fill:#68eee1; stroke-width:1.5;
+    animation:ry-item var(--duration) ease-in both;
+  }
+  @keyframes ry-cart {
+    0%,5% { opacity:0; translate:-78px 0; rotate:-8deg }
+    14% { opacity:1 }
+    27% { translate:3px 3px; rotate:2deg }
+    34% { translate:0 2px; rotate:0deg }
+    46% { translate:0 5px; scale:1.07 .85 }
+    52% { translate:0 -1px; scale:.98 1.05 }
+    60% { translate:0 0; scale:1; opacity:1 }
+    73%,100% { translate:78px 0; opacity:0 }
+  }
+  @keyframes ry-item {
+    0%,20% { translate:3px -42px; rotate:-27deg }
+    31% { translate:3px -13px; rotate:8deg; scale:.9 }
+    36% { translate:3px -12px; rotate:0deg; scale:.9; opacity:1 }
+    46%,100% { translate:3px 1px; scale:.35; opacity:0 }
+  }
+  @keyframes ry-heart {
+    0%,41% { opacity:0 }
+    47%,100% { opacity:1 }
+  }
+
+  /* The ring opens into a landing strip and the arrow becomes a parachute. */
+  .download-art { --duration:2.15s; color:#007c99 }
+  :root[data-theme=dark] .download-art { color:#66e1fb }
+  .drop-arrow circle, .drop-arrow path { transform-origin:center }
+  .drop-arrow circle { animation:ry-open var(--duration) ease-in-out both }
+  .drop-arrow path { animation:ry-lift var(--duration) ease-in-out both }
+  .flight {
+    width:90px; height:36px; margin-right:34px; font-variant-numeric:tabular-nums;
+    animation:ry-flight var(--duration) linear both;
+  }
+  .flight::before {
+    content:""; position:absolute; inset:auto 0 1px; height:3px; border-radius:4px;
+    background:linear-gradient(to right,currentColor calc(var(--ry-progress)*1%),#75aacb45 0);
+  }
+  .flight::after {
+    counter-reset:delivery var(--ry-progress); content:counter(delivery) "%";
+    position:absolute; left:calc(100% + 8px); bottom:-1px; font-size:11px; font-weight:700;
+  }
+  .flight .parachute {
+    width:27px; height:27px; position:absolute; left:-13px; bottom:5px;
+    stroke-width:1.65; translate:calc(var(--ry-progress)*.9px) 0;
+    animation:ry-glide var(--duration) ease-in-out both;
+  }
+  .canopy { fill:#75e3fa; stroke:#007c99 }
+  .parachute rect { fill:currentColor }
+  @keyframes ry-open {
+    0%,9% { transform:none }
+    18% { opacity:1; transform:translate(-17px,16px) scale(3.4,.07) }
+    22%,100% { opacity:0; transform:translate(-17px,16px) scale(3.4,.07) }
+  }
+  @keyframes ry-lift {
+    0%,9% { opacity:1; transform:none }
+    14% { transform:translateY(7px) }
+    20% { opacity:1; transform:translate(-61px,-5px) rotate(165deg) }
+    24%,100% { opacity:0; transform:translate(-61px,-9px) rotate(180deg) scale(.4) }
+  }
+  @keyframes ry-flight {
+    0%,17% { opacity:0 }
+    21% { opacity:1; --ry-progress:0 }
+    66%,70% { --ry-progress:100; opacity:1 }
+    74%,100% { --ry-progress:100; opacity:0 }
+  }
+  @keyframes ry-glide {
+    0%,19% { opacity:0; transform:translateY(-3px) scale(.3) }
+    26% { opacity:1; transform:translateY(-4px) rotate(-13deg) }
+    36% { transform:translateY(0) rotate(14deg) }
+    46% { transform:translateY(-5px) rotate(-11deg) }
+    56% { transform:translateY(-1px) rotate(9deg) }
+    66% { transform:translateY(1px) }
+    70%,100% { transform:translateY(3px) scale(1.1,.85) }
+  }
+}

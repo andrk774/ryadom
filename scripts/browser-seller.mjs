@@ -23,11 +23,19 @@ try {
   await page.click('#import-listings summary');
   async function download(selector) {
     const [file] = await Promise.all([page.waitForEvent('download'),page.click(selector)]);
+    assert.equal(await page.locator(selector+' .download-art[aria-hidden=true]').count(),1);
+    assert.equal(await page.getAttribute(selector,'aria-busy'),null);
+    assert.ok(await page.isEnabled(selector));
     const book = new ExcelJS.Workbook();
     await book.xlsx.readFile(await file.path());
     return book;
   }
   fs.mkdirSync('.qa',{recursive:true});
+  await page.route('**/vendor/exceljs.min.js',route=>route.abort(),{times:1});
+  await page.click('#download-template');
+  await page.getByText('Не удалось загрузить редактор Excel',{exact:true}).waitFor();
+  assert.ok(await page.isEnabled('#download-template'));
+  assert.equal(await page.locator('.download-art').count(),0);
   const template = await download('#download-template');
   assert.equal(template.worksheets[1].name,'Справочник');
   await template.xlsx.writeFile('.qa/ryadom-template.xlsx');

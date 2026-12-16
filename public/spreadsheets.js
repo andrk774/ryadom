@@ -1,3 +1,5 @@
+import {downloadReady} from './motion.js';
+
 let library;
 async function workbook() {
   if (!library) {
@@ -30,30 +32,36 @@ function sheet(book, name, columns, rows) {
   return tab;
 }
 
-async function download(book, filename) {
-  const a = document.createElement('a');
-  const bytes = await book.xlsx.writeBuffer();
-  a.href = URL.createObjectURL(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
-  a.download = filename + '.xlsx';
-  a.click();
-  setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+async function download(button, filename, populate) {
+  if (button.disabled) return;
+  button.disabled = true;
+  button.setAttribute('aria-busy','true');
+  button.querySelector('.action-art')?.remove();
+  try {
+    const book = await workbook();
+    populate(book);
+    const bytes = await book.xlsx.writeBuffer();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+    a.download = filename + '.xlsx';
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+    downloadReady(button);
+  } finally {
+    button.disabled = false;
+    button.removeAttribute('aria-busy');
+  }
 }
 
 export function installExport(view, data, toast) {
   view.querySelector('h1').insertAdjacentHTML('afterend','<button class="btn" id="export-stats">Скачать статистику Excel</button>');
   const button = view.querySelector('#export-stats');
-  button.onclick = async () => {
-    button.disabled = true;
-    try {
-      const book = await workbook();
-      sheet(book,'Объявления',['Название','Номер','Просмотры','В избранном','Обращения','Срок до'],
-        data.items.map(l=>[l.title,l.id,l.views,l.favorites,l.contacts,new Date(l.expiresAt).toLocaleDateString('ru-RU')]));
-      sheet(book,'По дням',['Дата','Просмотры','Добавления в избранное'],
-        data.daily.map(d=>[d.day,d.views,d.favorites]));
-      await download(book,'ryadom-stats');
-    } catch (e) { toast(e.message); }
-    finally { button.disabled = false; }
-  };
+  button.onclick = () => download(button,'ryadom-stats',book => {
+    sheet(book,'Объявления',['Название','Номер','Просмотры','В избранном','Обращения','Срок до'],
+      data.items.map(l=>[l.title,l.id,l.views,l.favorites,l.contacts,new Date(l.expiresAt).toLocaleDateString('ru-RU')]));
+    sheet(book,'По дням',['Дата','Просмотры','Добавления в избранное'],
+      data.daily.map(d=>[d.day,d.views,d.favorites]));
+  }).catch(e => toast(e.message));
 }
 
 const headers = ['Название','Описание','Цена','Категория','Город','Состояние'];
@@ -95,16 +103,13 @@ export function installImport({view,api,toast,render,meta}) {
   const preview = panel.querySelector('.table-scroll');
   const send = panel.querySelector('#upload-items');
   let items;
-  panel.querySelector('#download-template').onclick = async () => {
-    try {
-      const book = await workbook();
-      const tab = sheet(book,'Объявления',headers,[]);
-      tab.getColumn(2).width = 55;
-      const lists = [meta.categories.map(c=>c.name),meta.cities,meta.conditions.map(c=>c.name)];
-      sheet(book,'Справочник',headers.slice(3),Array.from({length:Math.max(...lists.map(l=>l.length))},(_,i)=>lists.map(l=>l[i]??'')));
-      await download(book,'ryadom-template');
-    } catch (e) { message.textContent = e.message; }
-  };
+  const template = panel.querySelector('#download-template');
+  template.onclick = () => download(template,'ryadom-template',book => {
+    const tab = sheet(book,'Объявления',headers,[]);
+    tab.getColumn(2).width = 55;
+    const lists = [meta.categories.map(c=>c.name),meta.cities,meta.conditions.map(c=>c.name)];
+    sheet(book,'Справочник',headers.slice(3),Array.from({length:Math.max(...lists.map(l=>l.length))},(_,i)=>lists.map(l=>l[i]??'')));
+  }).catch(e => toast(e.message));
   input.onchange = async () => {
     items = null;
     send.hidden = true;
@@ -144,7 +149,7 @@ export function installImport({view,api,toast,render,meta}) {
       items = null;
       send.hidden = true;
       if (panel.isConnected) {
-        toast('Создано объявлений: '+ids.length);
+        toast('Создано объявлений: '+ids.length, 'listing');
         render();
       }
     } catch (e) { message.textContent = e.message; }

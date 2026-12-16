@@ -44,6 +44,8 @@ try {
   });
   assert.equal(await page.locator('.toast-stack .toast').count(),3);
   assert.equal(await page.locator('#toast').textContent(),'Последнее');
+  assert.equal(await page.locator('.toast-history[aria-hidden=true]:not([aria-live])').count(),2);
+  assert.equal(await page.locator('.toast-stack [role=status]').count(),1);
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.evaluate(()=>{window.effects=[];});
   await page.click('#theme');
@@ -52,8 +54,47 @@ try {
   await page.waitForFunction(()=>document.querySelector('[data-fav]').getAttribute('aria-pressed')==='false');
   assert.deepEqual(await page.evaluate(()=>window.effects),[]);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+
+  const id=await fav.getAttribute('data-fav');
+  await page.goto(base+'/#/listing/'+id);
+  const save=page.locator('#fav-big');
+  await save.click();
+  await page.waitForSelector('#fav-big[aria-pressed=true]');
+  assert.equal(await page.locator('.action-art').count(),0);
+  await save.click();
+  await page.waitForSelector('#fav-big[aria-pressed=false]');
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await page.route('**/api/favorites/'+id,r=>r.fulfill({status:503,json:{error:'Повторите позже'}}),{times:1});
+  await save.click();
+  await page.getByText('Повторите позже',{exact:true}).waitFor();
+  assert.equal(await save.getAttribute('aria-pressed'),'false');
+  assert.equal(await page.locator('.save-art').count(),0);
+  await save.click();
+  await page.locator('.save-art[aria-hidden=true] .cart .category-symbol').waitFor();
+  assert.ok(await page.getByRole('button',{name:'♥ В избранном',exact:true}).isVisible());
+  await save.click();
+  await page.waitForSelector('#fav-big[aria-pressed=false]');
+  assert.equal(await page.locator('.save-art').count(),0);
+
+  await page.setViewportSize({width:320,height:780});
+  await page.click('#make-qr');
+  const qr=page.locator('#listing-qr a');
+  const downloadQR=async()=>{
+    const [file]=await Promise.all([page.waitForEvent('download'),qr.click()]);
+    assert.equal(file.suggestedFilename(),'ryadom-'+id+'.png');
+    assert.equal(await file.failure(),null);
+  };
+  await downloadQR();
+  await qr.locator('.parachute').waitFor();
+  assert.ok(await qr.evaluate(link=>link.getAnimations({subtree:true}).some(a=>a.animationName==='ry-glide')));
+  await downloadQR();
+  assert.equal(await qr.locator('.download-art').count(),1);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await qr.locator('.download-art').waitFor({state:'detached'});
+  await downloadQR();
+  assert.equal(await qr.locator('.download-art').count(),0);
   assert.deepEqual(errors,[]);
-  console.log('Motion passed: catalog, saved state, notification limit, reduced motion.');
+  console.log('Motion passed: catalog, toasts, favorite success and failure, QR downloads, reduced motion.');
 } finally {
   await browser?.close();
   await app.close();

@@ -37,7 +37,7 @@ export function createFeaturesUI(ctx) {
     if (!ctx.state.user) return requireLogin();
     const name = prompt('Название сохранённого поиска:', filters.q || 'Мой поиск');
     if (!name) return;
-    try { await api('/api/searches', { method: 'POST', body: { name, filters } }); toast('Поиск сохранён. Новые объявления появятся в уведомлениях.'); }
+    try { await api('/api/searches', { method: 'POST', body: { name, filters } }); toast('Поиск сохранён. Новые объявления появятся в уведомлениях.', 'search'); }
     catch (err) { toast(err.message); }
   }
   async function searchesPage(_, __, isCurrent) {
@@ -316,7 +316,7 @@ export function createFeaturesUI(ctx) {
         await pending;
         const { listing } = await api(existing ? `/api/listings/${existing.id}` : '/api/listings', { method: existing ? 'PATCH' : 'POST', body });
         if (draftId) await api(`/api/drafts/${draftId}`, { method: 'DELETE' }).catch(() => toast('Объявление сохранено, но черновик не удалён'));
-        toast(listing.publishAt ? 'Публикация запланирована' : listing.moderation === 'pending' ? 'Объявление отправлено на проверку' : 'Объявление сохранено'); location.hash = `#/listing/${listing.id}`;
+        toast(listing.publishAt ? 'Публикация запланирована' : listing.moderation === 'pending' ? 'Объявление отправлено на проверку' : 'Объявление сохранено', 'listing'); location.hash = `#/listing/${listing.id}`;
       } catch (e) { publishing = false; form.querySelectorAll('input,select,textarea,button').forEach(el => { el.disabled = false; }); form.elements.kind.disabled=Boolean(existing); drawPhotos(); throw e; }
     });
   }
