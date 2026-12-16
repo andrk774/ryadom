@@ -1,3 +1,4 @@
+import {move, swapPhoto, switchLayout} from './motion.js';
 const root = document.documentElement;
 const prefs = {};
 function get(key) {
@@ -25,6 +26,7 @@ export function installBrowse() {
   theme.onclick = () => {
     change('theme', root.dataset.theme === 'dark' ? 'light' : 'dark');
     sync();
+    move(theme, [{rotate:'-65deg',scale:.7}, {rotate:'0deg',scale:1}],300);
   };
   document.addEventListener('click', e => {
     const button = e.target.closest('[data-step]');
@@ -33,7 +35,7 @@ export function installBrowse() {
     const photos = JSON.parse(box.dataset.photos);
     const index = (Number(box.dataset.index) + Number(button.dataset.step) + photos.length) % photos.length;
     box.dataset.index = index;
-    box.querySelector('img').src = photos[index];
+    swapPhoto(box.querySelector('img'), photos[index], Number(button.dataset.step));
     box.querySelector('output').textContent = (index + 1) + ' / ' + photos.length;
   });
 }
@@ -62,7 +64,7 @@ export function bindToolbar(view) {
   for(const link of view.querySelectorAll(".quick-types a")) if(link.hash===location.hash) link.setAttribute("aria-current","page");
   const el = id => view.querySelector('#' + id);
   el('layout').onclick = e => {
-    change('layout', root.dataset.layout === 'list' ? 'tiles' : 'list');
+    switchLayout(view, () => change('layout', root.dataset.layout === 'list' ? 'tiles' : 'list'));
     e.target.textContent = root.dataset.layout === 'list' ? '▦ Плитка' : '☰ Список';
   };
   el('customize').onclick = () => { el('custom').hidden = !el('custom').hidden; };
@@ -106,7 +108,7 @@ export function bindGallery(view, photos) {
     const zoom = modal.querySelector('#zoom');
     function show(step) {
       index = (index + step + photos.length) % photos.length;
-      image.src = photos[index];
+      swapPhoto(image, photos[index], step);
       image.classList.remove('zoomed');
       zoom.textContent = '2×';
       modal.querySelector('output').textContent = (index + 1) + ' / ' + photos.length;

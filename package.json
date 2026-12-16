@@ -12,7 +12,7 @@
     "dev": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning --watch server/index.js",
     "test": "node --disable-warning=ExperimentalWarning --test",
     "admin": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning scripts/admin.mjs",
-    "test:browser": "node --disable-warning=ExperimentalWarning scripts/browser-smoke.mjs && node --disable-warning=ExperimentalWarning scripts/browser-market.mjs && node --disable-warning=ExperimentalWarning scripts/browser-browse.mjs && node --disable-warning=ExperimentalWarning scripts/browser-seller.mjs && node --disable-warning=ExperimentalWarning scripts/browser-social.mjs && node --disable-warning=ExperimentalWarning scripts/browser-neighbors.mjs && node --disable-warning=ExperimentalWarning scripts/browser-hub.mjs",
+    "test:browser": "node --disable-warning=ExperimentalWarning scripts/browser-smoke.mjs && node --disable-warning=ExperimentalWarning scripts/browser-market.mjs && node --disable-warning=ExperimentalWarning scripts/browser-browse.mjs && node --disable-warning=ExperimentalWarning scripts/browser-seller.mjs && node --disable-warning=ExperimentalWarning scripts/browser-social.mjs && node --disable-warning=ExperimentalWarning scripts/browser-neighbors.mjs && node --disable-warning=ExperimentalWarning scripts/browser-hub.mjs && node --disable-warning=ExperimentalWarning scripts/browser-motion.mjs",
     "backup": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning scripts/maintenance.mjs backup",
     "backup:verify": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning scripts/maintenance.mjs verify",
     "restore": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning scripts/maintenance.mjs restore",

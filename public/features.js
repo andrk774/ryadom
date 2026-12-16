@@ -1,3 +1,4 @@
+import {revealMessages} from './motion.js';
 import {helpEditor,warning} from "./guide.js";
 import {clip,uploadClip,recordControls,translator} from './clips.js';
 import {community,kindName} from './community.js';
@@ -241,11 +242,34 @@ export function createFeaturesUI(ctx) {
     function drawPhotos() {
       grid.innerHTML = photos.map((url, i) => `<div class="photo-item"><img src="${esc(url)}" alt="Фото ${i + 1}"><div class="photo-tools"><button type="button" data-photo-action="main" data-index="${i}" ${busy ? 'disabled' : ''} aria-label="Сделать главным">${i ? '☆' : '★'}</button><button type="button" data-photo-action="left" data-index="${i}" ${busy || !i ? 'disabled' : ''} aria-label="Переместить влево">←</button><button type="button" data-photo-action="rotate" data-index="${i}" ${busy ? 'disabled' : ''} aria-label="Повернуть">↻</button><button type="button" data-photo-action="enhance" data-index="${i}" ${busy ? 'disabled' : ''} aria-label="Улучшить фото">☀</button><button type="button" data-photo-action="cut" data-index="${i}" ${busy ? 'disabled' : ''} aria-label="Удалить однотонный фон">✂</button><button type="button" data-photo-action="delete" data-index="${i}" ${busy ? 'disabled' : ''} aria-label="Удалить">×</button></div></div>`).join('') + (photos.length < 10 ? `<label class="photo-add">${busy ? 'Обработка…' : '+ Добавить фото'}<input type="file" accept="image/jpeg,image/png,image/webp" multiple ${busy ? 'disabled' : ''}></label>` : '');
       grid.querySelector('input')?.addEventListener('change', async event => {
-        const files = [...event.target.files].slice(0, 10 - photos.length); setBusy(true);
+        const files = [...event.target.files].slice(0, 10 - photos.length);
+        if (!files.length) return;
+        setBusy(true);
+        const status = document.createElement('label');
+        status.className = 'batch-progress';
+        const meter = document.createElement('progress');
+        meter.max = files.length;
+        meter.value = 0;
+        const count = document.createElement('span');
+        count.textContent = 'Загружено фото: 0 из ' + files.length;
+        status.append(count, meter);
+        grid.after(status);
         try { for (const file of files) {
           if (file.size > 10 * 1024 * 1024) { toast(`${file.name}: больше 10 МБ`); continue; }
-          try { const { url } = await api('/api/uploads', { method: 'POST', file }); photos.push(url); dirty = true; } catch (e) { toast(e.message); }
-        } } finally { setBusy(false); changed(); if (!isCurrent()) save().catch(() => {}); }
+          try {
+            const { url } = await api('/api/uploads', { method: 'POST', file });
+            photos.push(url);
+            dirty = true;
+            meter.value++;
+            count.textContent = 'Загружено фото: ' + meter.value + ' из ' + files.length;
+          } catch (e) { toast(e.message); }
+        } } finally {
+          status.remove();
+          setBusy(false);
+          changed();
+          if (!isCurrent()) save().catch(() => {});
+          else if (meter.value === files.length) toast('Фото загружены · ' + meter.value);
+        }
       });
     }
     grid.addEventListener('click', async event => {
@@ -373,7 +397,10 @@ export function createFeaturesUI(ctx) {
           if (!isCurrent()) return;
           incoming.push(...next.messages);
         }
-        incoming.forEach(m => messages.set(m.id, m)); draw(); await refreshTrade();
+        incoming.forEach(m => messages.set(m.id, m));
+        draw();
+        if (incoming.some(m => m.id > previousNewest)) revealMessages(log, previousNewest);
+        await refreshTrade();
       }
       finally { polling = false; }
     }

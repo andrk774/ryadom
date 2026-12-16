@@ -1,3 +1,4 @@
+import {favoriteChanged, notify, revealResults, swapPhoto} from './motion.js';
 import {symbol} from './symbols.js';
 import {hub} from './hub.js';
 import {smartQuery} from './guide.js';
@@ -63,10 +64,7 @@ function stars(rating) {
 }
 
 function toast(message) {
-  toastEl.textContent = message;
-  toastEl.hidden = false;
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { toastEl.hidden = true; }, 3000);
+  notify(toastEl, message);
 }
 
 class ApiError extends Error {
@@ -182,7 +180,7 @@ function bindForm(form, submit) {
     if (submitting) return;
     submitting = true;
     const button = form.querySelector('button[type=submit]');
-    if (button) button.disabled = true;
+    if (button) { button.disabled = true; button.setAttribute('aria-busy', 'true'); }
     form.querySelector('.error')?.remove();
     try {
       await submit(Object.fromEntries(new FormData(form)));
@@ -190,7 +188,7 @@ function bindForm(form, submit) {
       if (!isAuthError(err)) formError(form, err.message);
     } finally {
       submitting = false;
-      if (button) button.disabled = false;
+      if (button) { button.disabled = false; button.removeAttribute('aria-busy'); }
     }
   });
 }
@@ -346,7 +344,7 @@ async function listingPage([id], _, isCurrent) {
             <dt>Просмотры</dt><dd>${l.views}</dd>
           </dl>
           ${contact}
-          ${mine ? '' : `<button class="btn btn-block" id="report-listing" type="button">Пожаловаться</button><button class="btn btn-block" id="fav-big" type="button" data-on="${l.isFavorite}">${l.isFavorite ? '♥ В избранном' : '♡ В избранное'}</button>`}
+          ${mine ? '' : `<button class="btn btn-block" id="report-listing" type="button">Пожаловаться</button><button class="btn btn-block" id="fav-big" type="button" aria-pressed="${l.isFavorite}" data-on="${l.isFavorite}">${l.isFavorite ? '♥ В избранном' : '♡ В избранное'}</button>`}
         </div>
         <div class="panel">
           <a class="seller" href="#/user/${seller.id}">
@@ -398,19 +396,25 @@ async function listingPage([id], _, isCurrent) {
   view.querySelector('.thumbs')?.addEventListener('click', (event) => {
     const button = event.target.closest('[data-photo]');
     if (!button) return;
-    document.getElementById('main-photo').src = button.dataset.photo;
+    const main = document.getElementById('main-photo');
+    swapPhoto(main, button.dataset.photo, l.photos.indexOf(button.dataset.photo) - l.photos.indexOf(main.getAttribute('src')));
     view.querySelectorAll('.thumbs button').forEach((b) => b.classList.toggle('on', b === button));
   });
   document.getElementById('report-listing')?.addEventListener('click', () => extras.report({ listingId: l.id }));
   const favBig = document.getElementById('fav-big');
   favBig?.addEventListener('click', async () => {
     if (!state.user) return requireLogin();
+    if (favBig.disabled) return;
+    favBig.disabled = true;
     const on = favBig.dataset.on !== 'true';
     try {
       await api(`/api/favorites/${l.id}`, { method: on ? 'PUT' : 'DELETE' });
       favBig.dataset.on = String(on);
       favBig.textContent = on ? '♥ В избранном' : '♡ В избранное';
+      favBig.setAttribute('aria-pressed', String(on));
+      favoriteChanged(favBig, on);
     } catch (err) { if (!isAuthError(err)) toast(err.message); }
+    finally { favBig.disabled = false; }
   });
 }
 
@@ -734,15 +738,13 @@ async function render() {
   const found = routes.map(([regex, page]) => ({ match: regex.exec(rawPath), page })).find((r) => r.match);
   window.scrollTo(0, 0);
   document.querySelectorAll('.dock a').forEach(a => a.classList.toggle('current', a.hash === '#' + rawPath));
-  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    view.animate([{opacity:.65, transform:'translateY(4px)'},{opacity:1, transform:'none'}], {duration:180});
-  }
   if (!found) {
     view.innerHTML = emptyHtml('🧭', 'Такой страницы нет.', '<a class="btn" href="#/">На главную</a>');
     return;
   }
   try {
     await found.page(found.match.slice(1), new URLSearchParams(rawQuery), isCurrent);
+    if (isCurrent()) revealResults(view);
   } catch (err) {
     if (!isCurrent() || isAuthError(err)) return;
     view.innerHTML = emptyHtml(err.status === 404 ? '🧭' : '⚠️', err.message, '<a class="btn" href="#/">На главную</a>');
@@ -755,6 +757,8 @@ view.addEventListener('click', async (event) => {
   if (!button) return;
   event.preventDefault();
   if (!state.user) return requireLogin();
+  if (button.disabled) return;
+  button.disabled = true;
   const on = !button.classList.contains('on');
   try {
     await api(`/api/favorites/${button.dataset.fav}`, { method: on ? 'PUT' : 'DELETE' });
@@ -764,7 +768,9 @@ view.addEventListener('click', async (event) => {
     const label = on ? 'Убрать из избранного' : 'В избранное';
     button.setAttribute('aria-label', label);
     button.title = label;
+    favoriteChanged(button, on);
   } catch (err) { if (!isAuthError(err)) toast(err.message); }
+  finally { button.disabled = false; }
 });
 
 searchForm.addEventListener('submit', (event) => {

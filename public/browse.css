@@ -231,3 +231,43 @@ input, select, textarea, .btn { border-color:var(--line); border-radius:12px }
   .card-body .card-title { overflow-wrap:anywhere }
   .page>.catalog-tools { gap:6px }
 }
+
+/* Уведомления не закрывают навигацию и не перехватывают нажатия. */
+.toast-stack {
+  position:fixed; bottom:24px; left:50%; transform:translateX(-50%); z-index:1200;
+  display:flex; flex-direction:column; align-items:center; gap:7px; pointer-events:none;
+  width:min(410px,calc(100vw - 32px));
+}
+.toast-stack .toast {
+  position:static; transform:none; border-radius:13px; max-width:100%;
+  overflow-wrap:anywhere; box-shadow:0 6px 20px #111d4128;
+}
+.toast-history { opacity:.78; font-size:.92rem }
+.toast-history:nth-last-child(3) { opacity:.55 }
+@media(max-width:680px) { .toast-stack { bottom:calc(82px + env(safe-area-inset-bottom)) } }
+.batch-progress { display:grid; gap:5px; margin:8px 0; color:var(--muted); font-size:14px }
+.batch-progress progress { width:100%; height:8px; accent-color:var(--accent) }
+#fav-big[data-on=true] { color:var(--hot) }
+
+@media(prefers-reduced-motion:no-preference) {
+  @keyframes ry-enter { from { opacity:.2; translate:0 6px } to { opacity:1; translate:0 0 } }
+  @keyframes ry-modal { from { opacity:0; scale:.966 } to { opacity:1; scale:1 } }
+  @keyframes ry-ring { from { opacity:.78; scale:.72 } to { opacity:0; scale:1.55 } }
+  @keyframes ry-spin { to { rotate:360deg } }
+  @keyframes ry-nav { 0% { translate:0 2px } 45% { translate:0 -3px } 100% { translate:0 0 } }
+  dialog[open] { animation:ry-modal .22s cubic-bezier(.22,.8,.26,1) }
+  #custom:not([hidden]), #tips:not([hidden]), #listing-qr:not([hidden]), .batch-progress,
+  .suggestions:not(:empty), .error, .shelf[open] > :not(summary) { animation:ry-enter .19s ease-out }
+  .dock a.current { animation:ry-nav .32s ease-out }
+  .btn, .pill, .slider button, .dock a { transition:scale .14s ease-out, background-color .16s ease-out }
+  :is(.btn,.pill,.slider button,.dock a):not(:disabled):active { scale:.96 }
+  .fav.on[data-confirmed]::after {
+    content:""; position:absolute; inset:1px; border-radius:50%; border:2px solid currentColor;
+    pointer-events:none; animation:ry-ring .36s ease-out both;
+  }
+  button[type=submit][aria-busy=true]::after {
+    content:""; display:inline-block; width:.8em; height:.8em; margin-left:.45em;
+    border:2px solid currentColor; border-right-color:transparent; border-radius:50%;
+    animation:ry-spin .8s linear infinite;
+  }
+}
