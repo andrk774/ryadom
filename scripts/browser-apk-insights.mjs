@@ -28,7 +28,13 @@ try {
   await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/searches/'+saved.id)&&r.request().method()==='PUT'),page.getByRole('button',{name:'Сохранить изменения поиска'}).click()]);
   const searches=await (await page.request.get(url+'/api/searches')).json();
   assert.equal(searches.items.length,1);assert.equal(searches.items[0].id,saved.id);assert.equal(searches.items[0].name,'Updated search');
-  await page.goto(url+'/#/');await page.waitForSelector('.card');
+  // Hash navigation preserves the old DOM until the new request finishes.
+  // Wait for the unfiltered result request and committed view before scrolling.
+  await Promise.all([
+    page.waitForResponse(r=>new URL(r.url()).pathname==='/api/listings'&&!new URL(r.url()).search),
+    page.goto(url+'/#/'),
+  ]);
+  await page.waitForSelector('#view[aria-busy="false"] .card');
   // A small viewport exercises a real long result list.
   await page.locator('.card-link').last().scrollIntoViewIfNeeded();
   const offset=await page.evaluate(()=>scrollY);assert.ok(offset>100);
