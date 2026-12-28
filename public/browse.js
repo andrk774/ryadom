@@ -90,11 +90,17 @@ export function bindToolbar(view) {
   draw();
 }
 
-export function bindGallery(view, photos) {
+export function bindGallery(view, photos, signal) {
   const main = view.querySelector('#main-photo');
   if (!main) return;
-  main.parentElement.onclick = () => {
+  let activeModal=null,returning=false,queuedOpen=false;
+  function openGallery() {
+    if(signal?.aborted)return;
+    // Finish the previous queued close / Back before creating another entry.
+    if(returning||activeModal){if(!activeModal?.open)queuedOpen=true;return;}
+    const origin=document.activeElement,top=scrollY,historyKey='gallery-'+Date.now()+'-'+Math.random();
     const modal = document.createElement('dialog');
+    activeModal=modal;
     modal.className = 'lightbox';
     modal.setAttribute('aria-label','Просмотр фотографий');
     modal.innerHTML = `<div class="zoom-area"><img alt=""></div><div>
@@ -103,6 +109,11 @@ export function bindGallery(view, photos) {
       <button class="btn" id="zoom">2×</button><button class="btn" id="close-photo">Закрыть</button></div>`;
     view.append(modal);
     const image = modal.querySelector('img');
+    const area=modal.querySelector('.zoom-area');
+    let pointer,suppressClick=false;
+    area.addEventListener('click',e=>{
+      if(suppressClick){suppressClick=false;e.preventDefault();e.stopImmediatePropagation();}
+    },true);
     image.alt = main.alt;
     let index = Math.max(0, photos.indexOf(main.getAttribute('src')));
     const zoom = modal.querySelector('#zoom');
@@ -112,21 +123,55 @@ export function bindGallery(view, photos) {
       image.classList.remove('zoomed');
       zoom.textContent = '2×';
       modal.querySelector('output').textContent = (index + 1) + ' / ' + photos.length;
+      main.src=photos[index];
+      area.scrollTo(0,0);
+      area.classList.remove('panning');
+      zoom.setAttribute('aria-pressed','false');
     }
     modal.querySelectorAll('[data-dir]').forEach(b => {
       b.hidden = photos.length < 2;
       b.onclick = () => show(Number(b.dataset.dir));
     });
     zoom.onclick = image.onclick = () => {
-      zoom.textContent = image.classList.toggle('zoomed') ? '1×' : '2×';
+      const enlarged=image.classList.toggle('zoomed');
+      zoom.textContent = enlarged ? '1×' : '2×';zoom.setAttribute('aria-pressed',String(enlarged));area.classList.toggle('panning',enlarged);
     };
+    area.addEventListener('pointerdown',e=>{
+      if(!e.isPrimary){pointer=null;return;}
+      if(e.button!==0||image.classList.contains('zoomed'))return;
+      pointer={id:e.pointerId,x:e.clientX,y:e.clientY};suppressClick=false;area.setPointerCapture(e.pointerId);
+    });
+    area.addEventListener('pointercancel',()=>{pointer=null;suppressClick=true;});
+    area.addEventListener('lostpointercapture',()=>{pointer=null;});
+    area.addEventListener('pointerup',e=>{
+      const start=pointer;pointer=null;if(!start||start.id!==e.pointerId)return;
+      const x=e.clientX-start.x,y=e.clientY-start.y;suppressClick=Math.abs(x)+Math.abs(y)>12;
+      if(Math.abs(x)>60&&Math.abs(x)>Math.abs(y)*1.5)show(x<0?1:-1);
+      else if(y>110&&Math.abs(y)>Math.abs(x)*1.5)modal.close();
+    });
+    image.ondragstart=e=>e.preventDefault();
     modal.onkeydown = e => {
-      if (e.key === 'ArrowLeft') show(-1);
-      if (e.key === 'ArrowRight') show(1);
+      if (e.key === 'ArrowLeft') {e.preventDefault();show(-1);}
+      if (e.key === 'ArrowRight') {e.preventDefault();show(1);}
     };
     modal.querySelector('#close-photo').onclick = () => modal.close();
-    modal.onclose = () => modal.remove();
+    let cancelled=false;
+    const finish=()=>{
+      returning=false;window.removeEventListener('popstate',back);signal?.removeEventListener('abort',abort);
+      if(queuedOpen&&!signal?.aborted){queuedOpen=false;openGallery();}
+    };
+    const back=()=>{if(returning){finish();return;}if(history.state?.ryGallery!==historyKey&&modal.open)modal.close();};
+    const abort=()=>{cancelled=true;queuedOpen=false;returning=false;activeModal=null;window.removeEventListener('popstate',back);image.removeAttribute('src');modal.remove();};
+    signal?.addEventListener('abort',abort,{once:true});
+    modal.onclose = () => {
+      if(cancelled)return;
+      activeModal=null;image.removeAttribute('src');modal.remove();
+      if(origin?.isConnected)origin.focus({preventScroll:true});window.scrollTo(0,top);
+      if(history.state?.ryGallery===historyKey){returning=true;history.back();}else finish();
+    };
     show(0);
+    history.pushState({...history.state,ryGallery:historyKey},'');window.addEventListener('popstate',back);
     modal.showModal();
-  };
+  }
+  main.parentElement.onclick=openGallery;
 }

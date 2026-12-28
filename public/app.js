@@ -22,6 +22,8 @@ const state = { user: null, unread: 0, notifications: 0, meta: null, returnTo: n
 let renderToken = 0;
 let stopPolling = null;
 let pageController = null;
+const routePositions=new Map();let renderedHash='',rendering=false;
+window.addEventListener('scroll',()=>{if(!rendering&&renderedHash)routePositions.set(renderedHash,scrollY);},{passive:true});
 
 // ---------- helpers ----------
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => (
@@ -273,14 +275,16 @@ async function homePage(_, query, isCurrent) {
   shelf.bind();
   searchTools(view, searchForm, toast, pageController.signal);
   bindToolbar(view);
-  document.getElementById('save-search').addEventListener('click', () => extras.saveSearch(params));
+  const saveSearchButton=document.getElementById('save-search');
+  if(params.editSearch)saveSearchButton.textContent='Сохранить изменения поиска';
+  saveSearchButton.addEventListener('click', async () => {saveSearchButton.disabled=true;try{await extras.saveSearch(params);}finally{saveSearchButton.disabled=false;}});
   extras.bindFilter(document.getElementById('filters'));
   document.getElementById('filters').addEventListener('submit', (event) => {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(event.target));
     if (values.radius && (!values.lat || !values.lon)) { toast('Сначала выберите местоположение'); return; }
     if (values.sort === 'new') values.sort = '';
-    location.hash = buildHash({ q: params.q, category: params.category, ...values });
+    location.hash = buildHash({ q: params.q, category: params.category, editSearch:params.editSearch, ...values });
   });
 }
 
@@ -360,7 +364,7 @@ async function listingPage([id], _, isCurrent) {
     </div>`;
 
   if (l.attributes.kind==='rental') availabilityCalendar(view.querySelector('#listing-dates'),unavailable);
-  bindGallery(view, l.photos);
+  bindGallery(view, l.photos, pageController.signal);
   view.querySelector('#make-qr')?.addEventListener('click', async e => {
     const box = view.querySelector('#listing-qr');
     if (box.childElementCount) { box.hidden = !box.hidden; return; }
@@ -729,6 +733,10 @@ async function render() {
   if (!state.meta) return;
   const token = ++renderToken;
   const isCurrent = () => token === renderToken;
+  if(renderedHash&&!rendering)routePositions.set(renderedHash,scrollY);
+  renderedHash=location.hash||'#/';const restoreY=routePositions.get(renderedHash)||0;
+  if(routePositions.size>100)routePositions.delete(routePositions.keys().next().value);
+  rendering=true;view.setAttribute('aria-busy','true');view.inert=true;
   stopPolling?.();
   stopPolling = null;
   pageController?.abort();
@@ -741,7 +749,7 @@ async function render() {
   document.querySelectorAll('.dock a').forEach(a => a.classList.toggle('current', a.hash === '#' + rawPath));
   if (!found) {
     view.innerHTML = emptyHtml('🧭', 'Такой страницы нет.', '<a class="btn" href="#/">На главную</a>');
-    return;
+    rendering=false;view.inert=false;view.setAttribute('aria-busy','false');return;
   }
   try {
     await found.page(found.match.slice(1), new URLSearchParams(rawQuery), isCurrent);
@@ -749,6 +757,8 @@ async function render() {
   } catch (err) {
     if (!isCurrent() || isAuthError(err)) return;
     view.innerHTML = emptyHtml(err.status === 404 ? '🧭' : '⚠️', err.message, '<a class="btn" href="#/">На главную</a>');
+  } finally {
+    if(isCurrent()){rendering=false;view.inert=false;view.setAttribute('aria-busy','false');window.scrollTo(0,restoreY);}
   }
 }
 
