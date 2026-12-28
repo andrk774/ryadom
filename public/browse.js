@@ -93,9 +93,14 @@ export function bindToolbar(view) {
 export function bindGallery(view, photos, signal) {
   const main = view.querySelector('#main-photo');
   if (!main) return;
-  main.parentElement.onclick = () => {
-    const origin=document.activeElement,top=scrollY,historyKey='gallery-'+Date.now();
+  let activeModal=null,returning=false,queuedOpen=false;
+  function openGallery() {
+    if(signal?.aborted)return;
+    // Finish the previous queued close / Back before creating another entry.
+    if(returning||activeModal){if(!activeModal?.open)queuedOpen=true;return;}
+    const origin=document.activeElement,top=scrollY,historyKey='gallery-'+Date.now()+'-'+Math.random();
     const modal = document.createElement('dialog');
+    activeModal=modal;
     modal.className = 'lightbox';
     modal.setAttribute('aria-label','Просмотр фотографий');
     modal.innerHTML = `<div class="zoom-area"><img alt=""></div><div>
@@ -150,16 +155,23 @@ export function bindGallery(view, photos, signal) {
       if (e.key === 'ArrowRight') {e.preventDefault();show(1);}
     };
     modal.querySelector('#close-photo').onclick = () => modal.close();
-    const back=()=>{if(history.state?.ryGallery!==historyKey&&modal.open)modal.close();};
-    const abort=()=>{window.removeEventListener('popstate',back);modal.remove();};
+    let cancelled=false;
+    const finish=()=>{
+      returning=false;window.removeEventListener('popstate',back);signal?.removeEventListener('abort',abort);
+      if(queuedOpen&&!signal?.aborted){queuedOpen=false;openGallery();}
+    };
+    const back=()=>{if(returning){finish();return;}if(history.state?.ryGallery!==historyKey&&modal.open)modal.close();};
+    const abort=()=>{cancelled=true;queuedOpen=false;returning=false;activeModal=null;window.removeEventListener('popstate',back);image.removeAttribute('src');modal.remove();};
     signal?.addEventListener('abort',abort,{once:true});
     modal.onclose = () => {
-      window.removeEventListener('popstate',back);signal?.removeEventListener('abort',abort);modal.remove();
+      if(cancelled)return;
+      activeModal=null;image.removeAttribute('src');modal.remove();
       if(origin?.isConnected)origin.focus({preventScroll:true});window.scrollTo(0,top);
-      if(history.state?.ryGallery===historyKey)history.back();
+      if(history.state?.ryGallery===historyKey){returning=true;history.back();}else finish();
     };
     show(0);
     history.pushState({...history.state,ryGallery:historyKey},'');window.addEventListener('popstate',back);
     modal.showModal();
-  };
+  }
+  main.parentElement.onclick=openGallery;
 }

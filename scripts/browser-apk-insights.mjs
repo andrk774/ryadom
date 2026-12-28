@@ -55,6 +55,21 @@ try {
   await page.mouse.move(bounds.x+30,bounds.y+20);await page.mouse.down();
   await page.mouse.move(bounds.x+32,bounds.y+155,{steps:5});await page.mouse.up();
   await page.waitForSelector('.lightbox',{state:'detached'});
+  await page.waitForFunction(()=>!history.state?.ryGallery);
+  await page.evaluate(()=>{document.querySelector('.open-gallery').click();document.querySelector('.lightbox').close();document.querySelector('.open-gallery').click();});
+  await page.waitForTimeout(100);
+  await page.waitForSelector('.lightbox[open]');
+  await page.locator('.lightbox[open] #close-photo').click();
+  await page.waitForSelector('.lightbox',{state:'detached'});
+  await page.waitForFunction(()=>!history.state?.ryGallery,{},{timeout:3000});
+  await page.click('.open-gallery');
+  await page.evaluate(()=>{location.hash='#/';});
+  await page.waitForSelector('.card');await page.waitForSelector('.lightbox',{state:'detached'});
+  assert.equal(await page.locator('#view').evaluate(e=>e.inert),false,'route abort releases gallery and inert state');
+  await page.route('**/api/listings/999999',route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Fixture unavailable'})}));
+  await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/listings/999999')),page.evaluate(()=>{location.hash='#/listing/999999';})]);
+  await page.waitForFunction(()=>document.querySelector('#view').getAttribute('aria-busy')==='false');
+  assert.equal(await page.locator('#view').evaluate(e=>e.inert),false,'failed request releases inert state');
   assert.deepEqual(errors,[]);
   console.log('PASS: saved search edit, list scroll restoration, swipe, zoom, pointer cancellation, Back and swipe-close.');
 } finally {
