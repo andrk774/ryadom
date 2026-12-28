@@ -37,16 +37,19 @@ export function createFeaturesUI(ctx) {
     if (!ctx.state.user) return requireLogin();
     const name = prompt('Название сохранённого поиска:', filters.q || 'Мой поиск');
     if (!name) return;
-    try { await api('/api/searches', { method: 'POST', body: { name, filters } }); toast('Поиск сохранён. Новые объявления появятся в уведомлениях.', 'search'); }
+    const editing=/^\d+$/.test(filters.editSearch||'');
+    try { await api('/api/searches'+(editing?'/'+filters.editSearch:''), { method: editing?'PUT':'POST', body: { name, filters } }); toast(editing?'Параметры поиска обновлены.':'Поиск сохранён. Новые объявления появятся в уведомлениях.', 'search'); }
     catch (err) { toast(err.message); }
   }
   async function searchesPage(_, __, isCurrent) {
     if (!ctx.state.user) return requireLogin();
+    view.innerHTML='<h1>Сохранённые поиски</h1><p role="status">Загружаем ваши поиски…</p>';
     const { items } = await api('/api/searches');
     if (!isCurrent()) return;
-    view.innerHTML = `<h1>Сохранённые поиски</h1><p class="muted">О новых подходящих объявлениях сообщим в уведомлениях на сайте.</p>${items.map(s => `<div class="row-item"><a class="row-main" href="${esc(buildHash(s.filters))}">${esc(s.name)}</a><button class="btn btn-small" data-delete-search="${s.id}">Удалить</button></div>`).join('') || '<p>Сохраните первый поиск на странице объявлений.</p>'}`;
+    view.innerHTML = `<h1>Сохранённые поиски</h1><p class="muted">О новых подходящих объявлениях сообщим в уведомлениях на сайте.</p>${items.map(s => `<div class="row-item"><a class="row-main" href="${esc(buildHash(s.filters))}">${esc(s.name)}</a><a class="btn btn-small" href="${esc(buildHash({...s.filters,editSearch:s.id}))}">Изменить фильтры</a><button class="btn btn-small" data-delete-search="${s.id}">Удалить</button></div>`).join('') || '<p>Сохраните первый поиск на странице объявлений.</p>'}`;
     view.querySelectorAll('[data-delete-search]').forEach(button => button.addEventListener('click', async () => {
-      try { await api(`/api/searches/${button.dataset.deleteSearch}`, { method: 'DELETE' }); render(); } catch (e) { toast(e.message); }
+      button.disabled=true;
+      try { await api(`/api/searches/${button.dataset.deleteSearch}`, { method: 'DELETE' }); if(isCurrent())render(); } catch (e) { toast(e.message); } finally { button.disabled=false; }
     }));
   }
   async function notificationsPage(_, query, isCurrent) {

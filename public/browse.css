@@ -49,7 +49,8 @@ input, select, textarea, .btn { border-color:var(--line); border-radius:12px }
 .lightbox { width:100vw;height:100dvh;max-width:none;max-height:none;border:0;background:#0d101a;color:white;padding:0 }
 .lightbox[open] { display:grid; grid-template-rows:minmax(0,1fr) auto }
 .lightbox div:last-child { display:flex; align-items:center; justify-content:center; gap:8px;flex-wrap:wrap;padding:12px }
-.zoom-area { overflow:auto }
+.zoom-area { overflow:auto; touch-action:pinch-zoom }
+.zoom-area.panning { touch-action:auto }
 .zoom-area img { width:100%;height:100%;object-fit:contain;cursor:zoom-in }
 .zoom-area .zoomed { max-width:none;width:200%;height:200%;cursor:zoom-out }
 .dock { display:none }

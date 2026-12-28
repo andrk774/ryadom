@@ -178,16 +178,27 @@ export function installFeatures({ reward, route, q, db, fail, requireUser, publi
   });
 
   route('GET', '/api/searches', async ctx => ({ items: (await q('SELECT * FROM saved_searches WHERE user_id = ? ORDER BY id DESC').all(requireUser(ctx).id)).map(r => ({ ...r, filters: JSON.parse(r.filters) })) }));
-  route('POST', '/api/searches', async ctx => {
-    const user = requireUser(ctx), name = str(ctx.body.name);
+  function searchValues(body) {
+    const name = str(body.name);
     if (!name || name.length > 100) fail(400, 'Название поиска: до 100 символов');
-    if ((await q('SELECT COUNT(*) AS n FROM saved_searches WHERE user_id = ?').get(user.id)).n >= 30) fail(400, 'Можно сохранить до 30 поисков');
-    const filters = ctx.body.filters;
+    const filters = body.filters;
     if (!filters || typeof filters !== 'object' || Array.isArray(filters)) fail(400, 'Некорректные фильтры');
     const clean = Object.fromEntries(Object.entries(filters).filter(([k,v]) => /^(q|category|city|condition|days|format|min|max|seller|store|district|lat|lon|radius|attr_[a-z_]+)$/.test(k) && typeof v === 'string' && v.length <= 200));
+    return {name,clean};
+  }
+  route('POST', '/api/searches', async ctx => {
+    const user = requireUser(ctx), {name,clean} = searchValues(ctx.body);
+    if ((await q('SELECT COUNT(*) AS n FROM saved_searches WHERE user_id = ?').get(user.id)).n >= 30) fail(400, 'Можно сохранить до 30 поисков');
     const { lastInsertRowid } = await q('INSERT INTO saved_searches (user_id,name,filters,created_at) VALUES (?,?,?,?)').run(user.id, name, JSON.stringify(clean), Date.now());
     return { id: Number(lastInsertRowid) };
   }, { status: 201 });
+  route('PUT', '/api/searches/:id', async ctx => {
+    const user=requireUser(ctx);
+    if (!await q('SELECT id FROM saved_searches WHERE id = ? AND user_id = ?').get(ctx.params.id,user.id)) fail(404,'Поиск не найден');
+    const {name,clean}=searchValues(ctx.body);
+    await q('UPDATE saved_searches SET name = ?, filters = ? WHERE id = ? AND user_id = ?').run(name,JSON.stringify(clean),ctx.params.id,user.id);
+    return {ok:true};
+  });
   route('DELETE', '/api/searches/:id', async ctx => {
     await q('DELETE FROM saved_searches WHERE id = ? AND user_id = ?').run(ctx.params.id, requireUser(ctx).id);
     return { ok: true };

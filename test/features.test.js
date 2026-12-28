@@ -47,6 +47,16 @@ async function fixture(t, options = {}) {
 }
 const listing = (over = {}) => ({ title: 'Тестовый автомобиль', description: 'Полное описание автомобиля', price: 15000, category: 'transport', city: 'Казань', condition: 'used', ...over });
 
+test('saved search editing preserves identity and enforces ownership with creation validation', async t => {
+  const f=await fixture(t), owner=await f.register('owner'), other=await f.register('other');
+  const saved=await owner.post('/api/searches',{name:'Old',filters:{q:'bike'}}),id=saved.data.id;
+  assert.equal((await other.call('PUT','/api/searches/'+id,{name:'stolen',filters:{q:'x'}})).status,404);
+  assert.equal((await owner.call('PUT','/api/searches/'+id,{name:'',filters:{}})).status,400);
+  assert.equal((await owner.call('PUT','/api/searches/'+id,{name:'New',filters:{q:'car',max:'100',editSearch:String(id),token:'secret'}})).status,200);
+  const items=(await owner.get('/api/searches')).data.items;
+  assert.equal(items.length,1);assert.equal(items[0].id,id);assert.equal(items[0].name,'New');assert.deepEqual(items[0].filters,{q:'car',max:'100'});
+});
+
 test('verification and reset tokens expire, are single-use and revoke sessions', async t => {
   const f = await fixture(t), owner = await f.register('owner');
   const verify = f.token('owner@example.test');
